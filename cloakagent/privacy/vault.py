@@ -47,6 +47,21 @@ class VaultEntry(BaseModel):
     created_at: float = Field(default_factory=time.time)
     resolve_count: int = 0
 
+    seeded: bool = False
+    """True when the user supplied this value for the agent to use.
+
+    Distinguishes two very different kinds of entry. A *seeded* value is one the
+    user authorized -- their password, their one-time code -- and the agent is
+    meant to be able to use it. An *observed* value is one the cloaker minted
+    while sanitizing whatever happened to be on the page.
+
+    Both need a placeholder, but for different reasons: observed values need one
+    so the model can reason that two mentions are the same entity, while seeded
+    values need one so the model can ask for a value it was never given. Only
+    seeded placeholders are advertised as available, because listing an observed
+    one tells the model a card number exists and invites it to type it.
+    """
+
     def audit_view(self) -> dict[str, Any]:
         """Safe for the audit log: describes the entry, reveals nothing."""
         return {
@@ -54,6 +69,7 @@ class VaultEntry(BaseModel):
             "category": str(self.category),
             "length": self.length,
             "resolve_count": self.resolve_count,
+            "seeded": self.seeded,
         }
 
 
@@ -92,7 +108,9 @@ class Vault:
 
     # -- storing ----------------------------------------------------------- #
 
-    def store(self, value: str, category: SensitiveCategory) -> str:
+    def store(
+        self, value: str, category: SensitiveCategory, *, seeded: bool = False
+    ) -> str:
         """Protect `value` and return its placeholder.
 
         Identical values within a session always yield the same placeholder, and
@@ -100,6 +118,9 @@ class Vault:
         lets the model reason that the address in the form is the address in the
         confirmation text; the second stops it conflating two different people's
         details into one entity.
+
+        `seeded` marks a value the user authorized the agent to use, as opposed
+        to one the cloaker minted from page content. See `VaultEntry.seeded`.
         """
         if not value:
             raise VaultError("Cannot store an empty value.")
@@ -107,6 +128,10 @@ class Vault:
         digest = self._hash(category, value)
         existing = self._index.get(digest)
         if existing is not None:
+            # A value already seen as page content and later seeded is
+            # authorized from then on; the reverse must not revoke it.
+            if seeded:
+                self._entries[existing].seeded = True
             return existing
 
         placeholder = self._next_placeholder(category)
@@ -116,6 +141,7 @@ class Vault:
             ciphertext=self._fernet.encrypt(value.encode("utf-8")).decode("ascii"),
             value_hash=digest,
             length=len(value),
+            seeded=seeded,
         )
         self._index[digest] = placeholder
         return placeholder
@@ -201,8 +227,22 @@ class Vault:
     # -- inspection -------------------------------------------------------- #
 
     def placeholders(self) -> list[str]:
-        """Placeholder names only. Safe to include in a sanitized context."""
+        """Every placeholder name. Safe to include in a sanitized context.
+
+        Use `offered_placeholders()` for what to advertise to the model; this is
+        the full set, for auditing and for resolution checks.
+        """
         return sorted(self._entries)
+
+    def offered_placeholders(self) -> list[str]:
+        """Placeholders the model should be told it may use.
+
+        Seeded values only. An observed placeholder still appears inline wherever
+        it replaced page content -- that is what makes the page coherent -- but
+        it is not offered, because advertising it would tell the model that a
+        card number or a national id exists and is available to type.
+        """
+        return sorted(p for p, e in self._entries.items() if e.seeded)
 
     def placeholders_for(self, category: SensitiveCategory) -> list[str]:
         return sorted(p for p, e in self._entries.items() if e.category is category)

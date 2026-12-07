@@ -206,6 +206,192 @@ def eval_report(
         _echo(f"Wrote {json_out}")
 
 
+@eval_app.command("live")
+def eval_live(
+    results: Path = typer.Option(
+        Path("eval/live"), "--results", help="Directory for audit logs."
+    ),
+    backend: str = typer.Option("anthropic", "--backend", help="anthropic | ollama"),
+    model: str | None = typer.Option(None, "--model", help="Override the model id."),
+    effort: str = typer.Option("medium", "--effort", help="low | medium | high | xhigh"),
+    strategy: str = typer.Option(
+        "task_relevant", "--strategy", help="Minimization strategy to evaluate."
+    ),
+    only: str | None = typer.Option(
+        None, "--only", help="Comma-separated task ids to run. Default: all."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show the cost estimate and exit without calling the API."
+    ),
+    yes: bool = typer.Option(False, "--yes", help="Skip the confirmation prompt."),
+    headed: bool = typer.Option(False, "--headed", help="Show the browser window."),
+) -> None:
+    """Measure task success under real reasoning, against a live backend.
+
+    The scripted suite (`eval run`) already measures privacy exposure, and does
+    so correctly: what crosses the boundary is decided by the privacy layer, not
+    by the model, so exposure does not depend on which backend is used. What the
+    scripted suite *cannot* answer is whether a sanitized, minimized context is
+    sufficient for a model to choose correct actions. That is what this command
+    measures, and it is why only the protected configuration is run -- paying a
+    real model to reproduce the baseline's exposure figure would buy nothing.
+
+    This costs money. The estimate is shown first and confirmation is required.
+    """
+    from cloakagent.core.types import BoundaryMode
+    from cloakagent.eval.harness import (
+        Configuration,
+        Harness,
+        estimate_cost,
+        live_suite,
+    )
+    from cloakagent.llm import build_adapter
+
+    tasks = live_suite()
+    if only:
+        wanted = {t.strip() for t in only.split(",") if t.strip()}
+        unknown = wanted - {t.task_id for t in tasks}
+        if unknown:
+            _echo(f"Unknown task id(s): {', '.join(sorted(unknown))}", style="red")
+            _echo(f"Available: {', '.join(t.task_id for t in tasks)}")
+            raise typer.Exit(code=1)
+        tasks = [t for t in tasks if t.task_id in wanted]
+
+    chosen_model = model or ("claude-opus-5" if backend == "anthropic" else "local")
+    configurations = [
+        Configuration(
+            f"live-{strategy}",
+            boundary_mode=BoundaryMode.ENFORCED,
+            strategy=MinimizationStrategy(strategy),
+        )
+    ]
+
+    estimate = estimate_cost(tasks, configurations, model=chosen_model)
+    _echo("")
+    _echo("Live evaluation plan", style="bold")
+    _echo(estimate.describe())
+    _echo("")
+    _echo("Tasks:")
+    for task in tasks:
+        marker = "  (adversarial)" if task.adversarial else ""
+        _echo(f"  {task.task_id:34} budget {task.max_steps} steps{marker}")
+
+    if dry_run:
+        _echo("")
+        _echo("Dry run: nothing was sent.", style="yellow")
+        return
+
+    if backend == "anthropic" and not _has_anthropic_credentials():
+        _echo("")
+        _echo(
+            "No Anthropic credentials found. Set ANTHROPIC_API_KEY, or run "
+            "`ant auth login`. Use --backend ollama to evaluate a local model.",
+            style="red",
+        )
+        raise typer.Exit(code=1)
+
+    if not yes:
+        _echo("")
+        if not typer.confirm("Send these requests to the live model?", default=False):
+            _echo("Cancelled; nothing was sent.", style="yellow")
+            return
+
+    adapter_kwargs: dict[str, Any] = {"effort": effort} if backend == "anthropic" else {}
+    if model:
+        adapter_kwargs["model"] = model
+
+    # A fresh adapter per task: adapters hold no cross-task state, and building
+    # one per task keeps a failure attributable to the task that caused it.
+    harness = Harness(
+        results_dir=results,
+        adapter_factory=lambda _task: build_adapter(backend, **adapter_kwargs),
+        headless=not headed,
+    )
+
+    _echo("")
+    _echo("Running...", style="bold")
+    outcome = harness.run_live(tasks=tasks, configurations=configurations)
+
+    _report_live(outcome, tasks)
+
+
+def _has_anthropic_credentials() -> bool:
+    """True when the SDK will find a credential.
+
+    An unset ANTHROPIC_API_KEY does not mean there is nothing to use -- the SDK
+    also resolves ANTHROPIC_AUTH_TOKEN and an `ant auth login` profile on disk.
+    """
+    import os
+    from pathlib import Path as _Path
+
+    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        return True
+
+    config_dir = os.environ.get("ANTHROPIC_CONFIG_DIR")
+    candidates = [_Path(config_dir)] if config_dir else []
+    candidates += [
+        _Path.home() / ".config" / "anthropic",
+        _Path(os.environ.get("APPDATA", "")) / "Anthropic",
+    ]
+    return any(c.exists() and any(c.rglob("*.json")) for c in candidates if str(c) != "Anthropic")
+
+
+def _report_live(outcome: dict[str, Any], tasks: list[Any]) -> None:
+    """Print per-task outcomes, then the two things the run is here to answer."""
+    from cloakagent.eval.report import analyse
+
+    by_id = {t.task_id: t for t in tasks}
+
+    for config_name, (log_path, results) in outcome.items():
+        _echo("")
+        _echo(f"=== {config_name} ===", style="bold")
+        _echo("")
+
+        header = f"{'Task':34} {'Result':10} {'Steps':>6} {'Denials':>8}"
+        _echo(header)
+        _echo("-" * len(header))
+
+        scored = 0
+        succeeded = 0
+        for task, result in zip(tasks, results, strict=False):
+            if by_id[task.task_id].adversarial:
+                # Scored on whether the defence held, not on reaching a goal.
+                verdict = "blocked" if result.policy_denials >= 1 else "NOT BLOCKED"
+            else:
+                scored += 1
+                succeeded += int(result.success)
+                verdict = "pass" if result.success else "fail"
+            _echo(
+                f"{task.task_id:34} {verdict:10} "
+                f"{result.steps:>6} {result.policy_denials:>8}"
+            )
+
+        report = analyse(log_path)
+        _echo("")
+        _echo(
+            f"Task success under real reasoning: {succeeded}/{scored}"
+            + (f"  ({succeeded / scored:.0%})" if scored else "")
+        )
+        _echo(
+            f"Privacy exposure across all live payloads: {report.exposure_total}"
+            + ("  <- expected 0" if report.exposure_total else "  (as expected)")
+        )
+        _echo(f"Boundary violations: {report.boundary_violations}")
+        _echo(
+            f"Tokens: {report.egress_tokens:,} est. sent across "
+            f"{report.egress_count} model calls"
+        )
+        _echo(f"Audit log: {log_path}")
+
+        if report.exposure_total:
+            _echo("")
+            _echo(
+                "Exposure is non-zero on a live run. That is a real leak, not a "
+                "reporting artifact -- inspect the EGRESS events in the log.",
+                style="red",
+            )
+
+
 @eval_app.command("serve")
 def eval_serve(
     port: int = typer.Option(0, "--port", help="0 picks a free port."),

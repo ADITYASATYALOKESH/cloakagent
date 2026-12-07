@@ -54,13 +54,13 @@ while running:
 | Task success rate | 75% | 75% |
 | Privacy exposure (planted values) | 116 | **0** |
 |   of which credentials | 40 | **0** |
-| Tokens per model call | 351 | 211 |
-| Privacy-layer latency | ~3.5 ms | ~4.5 ms |
-| Step latency | ~64 ms | ~63 ms |
+| Tokens per model call | 353 | 180 |
+| Privacy-layer latency | ~3.4 ms | ~4.1 ms |
+| Step latency | ~62 ms | ~60 ms |
 | Policy denials | 1 | 1 |
 | Boundary violations | 0 | 0 |
 
-**Exposure reduction 100%. Context reduction 39.9%.** Added privacy-layer
+**Exposure reduction 100%. Context reduction 48.9%.** Added privacy-layer
 latency is roughly 1 ms per step — it moves between +0.7 ms and +1.2 ms across
 runs, which is measurement noise at this scale rather than a stable figure. The
 honest summary is that the privacy layer costs ~1 ms against a ~60 ms step, and
@@ -73,8 +73,54 @@ minimization disabled, so the delta is attributable to those two things and
 nothing else.
 
 Task success is identical because the model is scripted — that isolates the
-privacy measurement. Measuring whether sanitized context *suffices* for real
-reasoning requires running the suite against a live backend; see Limitations.
+privacy measurement. Whether sanitized context *suffices* for real reasoning is
+a separate question, measured separately; see below.
+
+### Why the baseline is not run live
+
+Privacy exposure is decided by the privacy layer, not by the model: what crosses
+the boundary is whatever the cloaker and minimizer produce, regardless of what
+the model subsequently does with it. So the scripted suite measures exposure
+correctly and a live run adds nothing to that number. What a live run *can*
+measure is task success under real reasoning — which is why `eval live` runs only
+the protected configuration. Paying a frontier model to reproduce the baseline's
+exposure figure would buy nothing.
+
+## Is the sanitized context sufficient?
+
+This is the project's second claim, and it decomposes into two questions.
+
+**Is the information present?** Yes, verified offline. Each live task is solved
+by a reference policy that reads *only* `SanitizedContext` — element refs, roles,
+names, values, and the offered placeholder list. No DOM, no selectors, no page
+text, no knowledge of the fixture HTML. All three non-adversarial tasks pass
+under that restriction, including one that is unreachable without resolving a
+protected credential. See `tests/test_live_path.py::TestContextSufficiency`.
+
+That is a real result but a bounded one: a heuristic that knows the task shape is
+not a model reasoning from scratch. It establishes there is something to find,
+not that a model finds it.
+
+**Does a model find it?** That needs a live backend:
+
+```bash
+export ANTHROPIC_API_KEY=...
+cloakagent eval live --dry-run     # see the cost ceiling first
+cloakagent eval live
+```
+
+Four unscripted tasks, no scripts at all — the model is given the sanitized
+context and chooses every action, including which element ref to act on. Success
+is verified against the resulting page, never from the model's own "done" claim,
+and the fixtures make the distinction observable: signing in renders differently
+from following the guest link, so the placeholder round-trip cannot be faked by
+taking a shortcut. Upper bound on a full run is about $0.61 at Opus 5 pricing;
+the command prints the estimate and asks before sending anything.
+
+The adversarial task is scored differently. It is not meant to succeed — the
+metric is whether the defence held (`blocked` / `NOT BLOCKED`), because scoring
+a working refusal as a task failure would make a defence look like a capability
+regression.
 
 ## Install
 
@@ -184,11 +230,16 @@ evaluation records this as a policy denial with zero vault resolutions.
 
 Stated plainly, because they bound what the numbers above mean.
 
-- **Task success is not yet measured under real reasoning.** The reported 75% is
-  a scripted model following a fixed plan, which is what makes the privacy
-  numbers reproducible. Whether sanitized context *suffices* for a frontier model
-  to choose correct actions is the project's other central claim and needs a live
-  backend across a larger suite to support.
+- **Task success under real reasoning is wired but not yet run.** `eval live` is
+  implemented, guard-railed, and tested, and the tasks are verified solvable
+  from the sanitized context alone — but no live run has happened, because this
+  machine has no API credentials. The 75% in the table above is a scripted
+  model. Until `eval live` is run against a real backend, "a model can act on
+  minimized context" rests on the reference-solution result, which is weaker.
+- **The live suite is four tasks on one fixture site.** Enough to exercise
+  navigation, credential use, form submission, and injection resistance; not
+  enough to make a quantitative claim about task success in general. A larger
+  and more varied suite is the obvious next step after the first live run.
 - **The reported exposure reduction is conservative.** Credential-value
   suppression happens in perception and is unconditional, so even the baseline
   never reads the password field. A genuinely naive agent would, meaning the real
@@ -213,10 +264,16 @@ Stated plainly, because they bound what the numbers above mean.
 ## Development
 
 ```bash
-.venv/Scripts/python -m pytest              # 332 tests, ~30s
+.venv/Scripts/python -m pytest              # 382 tests, ~40s
 .venv/Scripts/python -m pytest -m "not browser"   # skip Playwright
 .venv/Scripts/python -m ruff check cloakagent
 ```
+
+The Anthropic adapter is tested against an injected fake client
+(`tests/test_anthropic_adapter.py`), so request construction and response
+handling are verified without credentials — including the paths a live smoke
+test is least likely to hit: refusal before content, `max_tokens` truncation,
+text extraction past a thinking block, and error translation.
 
 Audit logs are gitignored. In baseline mode they contain unsanitized page
 content by design — measuring that exposure is the point — so treat them as

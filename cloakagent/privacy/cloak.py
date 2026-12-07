@@ -115,7 +115,9 @@ class Cloaker:
             title=title,
             page_text=page_text,
             elements=elements,
-            placeholders=self.vault.placeholders(),
+            # Only the user-authorized values are advertised; observed ones
+            # still appear inline where they replaced content.
+            placeholders=self.vault.offered_placeholders(),
             detections_applied=sum(
                 1 for d in scan.detections if d.confidence >= self.min_confidence
             ),
@@ -149,5 +151,12 @@ class Cloaker:
         This is how credentials enter the system: the user supplies them out of
         band, the vault holds them encrypted, and the model only ever learns that
         `[PASSWORD_1]` exists. The model cannot read a value it was never given.
+
+        Stored as `seeded`, which is what makes them the only placeholders
+        advertised to the model -- see `VaultEntry.seeded`.
         """
-        return {cat: self.vault.store(val, cat) for cat, val in values.items() if val}
+        return {
+            cat: self.vault.store(val, cat, seeded=True)
+            for cat, val in values.items()
+            if val
+        }
