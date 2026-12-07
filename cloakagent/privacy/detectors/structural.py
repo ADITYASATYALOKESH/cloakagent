@@ -52,24 +52,31 @@ _INPUT_TYPE_MAP: dict[str, SensitiveCategory] = {
 # `autocomplete` entirely, so this is a necessary fallback -- but it reads
 # author-written prose, which is why it carries lower confidence and is checked
 # last.
+# Ordered most specific first: "card verification" must be read as a CVV rather
+# than as a card number, so the narrower pattern has to be tried earlier.
+_LABEL_VOCABULARY: list[tuple[str, SensitiveCategory]] = [
+    (r"pass(word|phrase)|pwd|secret", SensitiveCategory.PASSWORD),
+    (r"otp|one[\s-]?time|verification\s+code|2fa|mfa", SensitiveCategory.OTP),
+    (r"cvv|cvc|security\s+code|card\s+verification", SensitiveCategory.CVV),
+    (r"card\s*(number|no)|credit\s+card|debit\s+card", SensitiveCategory.CREDIT_CARD),
+    (r"aadhaar|aadhar|uid\s*number", SensitiveCategory.AADHAAR),
+    (r"pan\s*(number|card|no)?", SensitiveCategory.PAN),
+    (r"ssn|social\s+security", SensitiveCategory.SSN),
+    (r"passport", SensitiveCategory.PASSPORT),
+    (r"iban|swift|bic", SensitiveCategory.IBAN),
+    (r"account\s*(number|no)|acct\s*no", SensitiveCategory.BANK_ACCOUNT),
+    (r"api[\s_-]?key|access[\s_-]?token|secret[\s_-]?key|bearer", SensitiveCategory.API_KEY),
+    (r"private[\s_-]?key", SensitiveCategory.PRIVATE_KEY),
+    (r"e[\s-]?mail|email\s*address", SensitiveCategory.EMAIL),
+    (r"phone|mobile|contact\s+number", SensitiveCategory.PHONE),
+    (r"date\s+of\s+birth|birth\s*date|dob", SensitiveCategory.DATE_OF_BIRTH),
+    (r"street|address\s*line|postal\s*code|pin\s*code|zip", SensitiveCategory.ADDRESS),
+    (r"full\s+name|first\s+name|last\s+name|surname", SensitiveCategory.PERSON),
+]
+
 _LABEL_PATTERNS: list[tuple[re.Pattern[str], SensitiveCategory]] = [
-    (re.compile(r"\b(pass(word|phrase)|pwd|secret)\b", re.I), SensitiveCategory.PASSWORD),
-    (re.compile(r"\b(otp|one[\s-]?time|verification\s+code|2fa|mfa)\b", re.I), SensitiveCategory.OTP),
-    (re.compile(r"\b(cvv|cvc|security\s+code|card\s+verification)\b", re.I), SensitiveCategory.CVV),
-    (re.compile(r"\b(card\s*(number|no)|credit\s+card|debit\s+card)\b", re.I), SensitiveCategory.CREDIT_CARD),
-    (re.compile(r"\b(aadhaar|aadhar|uid\s*number)\b", re.I), SensitiveCategory.AADHAAR),
-    (re.compile(r"\b(pan\s*(number|card|no)?)\b", re.I), SensitiveCategory.PAN),
-    (re.compile(r"\b(ssn|social\s+security)\b", re.I), SensitiveCategory.SSN),
-    (re.compile(r"\b(passport)\b", re.I), SensitiveCategory.PASSPORT),
-    (re.compile(r"\b(iban|swift|bic)\b", re.I), SensitiveCategory.IBAN),
-    (re.compile(r"\b(account\s*(number|no)|acct\s*no)\b", re.I), SensitiveCategory.BANK_ACCOUNT),
-    (re.compile(r"\b(api[\s_-]?key|access[\s_-]?token|secret[\s_-]?key|bearer)\b", re.I), SensitiveCategory.API_KEY),
-    (re.compile(r"\b(private[\s_-]?key)\b", re.I), SensitiveCategory.PRIVATE_KEY),
-    (re.compile(r"\b(e[\s-]?mail|email\s*address)\b", re.I), SensitiveCategory.EMAIL),
-    (re.compile(r"\b(phone|mobile|contact\s+number)\b", re.I), SensitiveCategory.PHONE),
-    (re.compile(r"\b(date\s+of\s+birth|birth\s*date|dob)\b", re.I), SensitiveCategory.DATE_OF_BIRTH),
-    (re.compile(r"\b(street|address\s*line|postal\s*code|pin\s*code|zip)\b", re.I), SensitiveCategory.ADDRESS),
-    (re.compile(r"\b(full\s+name|first\s+name|last\s+name|surname)\b", re.I), SensitiveCategory.PERSON),
+    (re.compile(rf"\b(?:{source})\b", re.I), category)
+    for source, category in _LABEL_VOCABULARY
 ]
 
 

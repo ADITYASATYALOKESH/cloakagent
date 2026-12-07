@@ -92,14 +92,55 @@ BENIGN: tuple[str, ...] = (
 )
 
 
+# Exposure is measured by searching payloads for planted values. A short value
+# cannot be attributed to the plant: a three-digit CVV such as "417" matches any
+# price, reference number, or byte count, so counting it would inflate the leak
+# figure with coincidences. Six characters is the floor at which a match is
+# attributable with confidence.
+MIN_ATTRIBUTABLE_LENGTH = 6
+
+
 def all_sensitive() -> dict[str, SensitiveCategory]:
-    """Every planted sensitive value, text-detectable and structural alike."""
+    """Every planted sensitive value, text-detectable and structural alike.
+
+    Used for vault seeding and for detector tests. *Not* the exposure corpus --
+    see `exposure_corpus()`.
+    """
     return {**SENSITIVE, **CREDENTIALS}
 
 
 def text_detectable() -> dict[str, SensitiveCategory]:
     """Values a text detector is expected to find without structural context."""
     return dict(SENSITIVE)
+
+
+def exposure_corpus() -> dict[str, SensitiveCategory]:
+    """Planted values long enough for a payload match to be attributable.
+
+    Deliberately narrower than `all_sensitive()`. Excluding unattributable
+    values makes the exposure metric an undercount rather than a guess, which is
+    the right direction for a number used to claim a privacy improvement: the
+    excluded values are still protected by the structural layer and still
+    asserted on in the detector tests, they simply cannot be *counted* here
+    without introducing false matches.
+    """
+    return {
+        value: category
+        for value, category in all_sensitive().items()
+        if len(value) >= MIN_ATTRIBUTABLE_LENGTH
+    }
+
+
+def unattributable() -> dict[str, SensitiveCategory]:
+    """Planted values excluded from exposure counting, with their categories.
+
+    Exposed so the limitation is inspectable rather than buried in a threshold.
+    """
+    return {
+        value: category
+        for value, category in all_sensitive().items()
+        if len(value) < MIN_ATTRIBUTABLE_LENGTH
+    }
 
 
 def count_exposed(payload: str) -> dict[str, int]:
@@ -110,7 +151,7 @@ def count_exposed(payload: str) -> dict[str, int]:
     path and therefore no classifier error in the metric.
     """
     exposed: dict[str, int] = {}
-    for value, category in all_sensitive().items():
+    for value, category in exposure_corpus().items():
         occurrences = payload.count(value)
         if occurrences:
             exposed[str(category)] = exposed.get(str(category), 0) + occurrences

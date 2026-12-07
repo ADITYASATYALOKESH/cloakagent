@@ -7,6 +7,7 @@ event-loop plumbing in every test.
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from cloakagent.core.errors import ExecutionError, PerceptionError, StaleElementRef
@@ -77,11 +78,9 @@ class BrowserObserver:
             getattr(self._playwright, "stop", None),
         ):
             if closer is not None:
-                try:
+                # Teardown failures must not mask the result of the run.
+                with contextlib.suppress(Exception):
                     closer()
-                except Exception:
-                    # Teardown failures must not mask the result of the run.
-                    pass
         self._page = self._browser = self._playwright = None
 
     def __enter__(self) -> BrowserObserver:

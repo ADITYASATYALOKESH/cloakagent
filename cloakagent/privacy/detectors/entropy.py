@@ -117,9 +117,7 @@ class EntropyDetector:
         # snake_case and kebab-case identifiers are written, not generated.
         if re.fullmatch(r"[a-z0-9]+(?:[_-][a-z0-9]+)+", token):
             return False
-        if shannon_entropy(token) < self.min_entropy:
-            return False
-        return True
+        return shannon_entropy(token) >= self.min_entropy
 
     def _confidence(self, entropy: float) -> float:
         """Scale confidence with entropy, capped below the pattern layer's.

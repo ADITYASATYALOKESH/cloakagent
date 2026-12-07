@@ -86,7 +86,11 @@ def _rules() -> list[PatternRule]:
         PatternRule(
             "private_key_block",
             SensitiveCategory.PRIVATE_KEY,
-            r(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"),
+            r(
+                r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"
+                r"[\s\S]*?"
+                r"-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"
+            ),
             1.0,
         ),
         PatternRule(

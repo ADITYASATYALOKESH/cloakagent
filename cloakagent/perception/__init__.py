@@ -5,7 +5,7 @@ Everything in this package runs locally and produces `RawObservation`, which is
 cloaker, the minimizer, and the boundary first.
 """
 
-from cloakagent.perception.manifest import ManifestBuilder
 from cloakagent.perception.browser import BrowserObserver
+from cloakagent.perception.manifest import ManifestBuilder
 
 __all__ = ["BrowserObserver", "ManifestBuilder"]

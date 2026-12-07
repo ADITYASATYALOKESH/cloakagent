@@ -1,0 +1,325 @@
+"""Metrics computed from the audit log.
+
+Every number here is derived from the JSONL the system actually wrote while
+running. Nothing is re-derived by replaying the pipeline, which means the report
+describes what happened rather than what should have happened -- if the two ever
+disagree, the report shows the disagreement instead of hiding it.
+"""
+
+from __future__ import annotations
+
+import statistics
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from cloakagent.audit.events import AuditEvent, Stage
+from cloakagent.audit.log import AuditLog
+from cloakagent.core.types import SensitiveCategory
+from cloakagent.eval import synthetic
+
+
+class DetectionScore(BaseModel):
+    """Precision, recall, and F1 for one category."""
+
+    category: str
+    true_positives: int = 0
+    false_negatives: int = 0
+
+    @property
+    def recall(self) -> float:
+        total = self.true_positives + self.false_negatives
+        return self.true_positives / total if total else 0.0
+
+
+class RunReport(BaseModel):
+    """Everything measurable about one configuration's run."""
+
+    run_id: str
+    boundary_mode: str
+    strategy: str
+    model: str = "unknown"
+    adapter: str = "unknown"
+
+    tasks_total: int = 0
+    tasks_succeeded: int = 0
+    steps_total: int = 0
+
+    egress_count: int = 0
+    egress_tokens: int = 0
+    exposure_total: int = 0
+    exposure_by_category: dict[str, int] = Field(default_factory=dict)
+    credential_exposure: int = 0
+
+    detections_total: int = 0
+    detections_by_category: dict[str, int] = Field(default_factory=dict)
+
+    boundary_violations: int = 0
+    policy_denials: int = 0
+    denied_rules: list[str] = Field(default_factory=list)
+    approvals_requested: int = 0
+    approvals_granted: int = 0
+    vault_resolutions: int = 0
+
+    stage_latency_ms: dict[str, float] = Field(default_factory=dict)
+    privacy_overhead_ms: float = 0.0
+    step_latency_ms: float = 0.0
+
+    @property
+    def task_success_rate(self) -> float:
+        return self.tasks_succeeded / self.tasks_total if self.tasks_total else 0.0
+
+    @property
+    def approval_overhead(self) -> float:
+        """Approval prompts per completed task."""
+        return (
+            self.approvals_requested / self.tasks_succeeded
+            if self.tasks_succeeded
+            else float(self.approvals_requested)
+        )
+
+    @property
+    def tokens_per_egress(self) -> float:
+        return self.egress_tokens / self.egress_count if self.egress_count else 0.0
+
+    @property
+    def privacy_overhead_fraction(self) -> float:
+        """Privacy-layer time as a fraction of total step time."""
+        return (
+            self.privacy_overhead_ms / self.step_latency_ms
+            if self.step_latency_ms
+            else 0.0
+        )
+
+
+# Stages that constitute the privacy layer's cost. The egress gate is included:
+# the re-scan is part of what enforcement costs.
+_PRIVACY_STAGES = {Stage.DETECT, Stage.CLOAK, Stage.MINIMIZE, Stage.EGRESS}
+
+
+def analyse(path: Path | str) -> RunReport:
+    """Compute a report from one audit log."""
+    events = AuditLog.read(path)
+    if not events:
+        raise ValueError(f"No readable audit events in {path}.")
+
+    first = events[0]
+    config = next(
+        (e.data.get("config", {}) for e in events if e.stage is Stage.TASK_START), {}
+    )
+
+    report = RunReport(
+        run_id=first.run_id,
+        boundary_mode=str(first.boundary_mode),
+        strategy=str(first.strategy) if first.strategy else "unknown",
+        model=str(config.get("model", "unknown")),
+        adapter=str(config.get("adapter", "unknown")),
+    )
+
+    _tally_tasks(events, report)
+    _tally_exposure(events, report)
+    _tally_detection(events, report)
+    _tally_decisions(events, report)
+    _tally_latency(events, report)
+    return report
+
+
+def _tally_tasks(events: list[AuditEvent], report: RunReport) -> None:
+    for event in events:
+        if event.stage is Stage.TASK_END:
+            report.tasks_total += 1
+            if event.data.get("success"):
+                report.tasks_succeeded += 1
+            report.steps_total += int(event.data.get("steps") or 0)
+
+
+def _tally_exposure(events: list[AuditEvent], report: RunReport) -> None:
+    """Count planted sensitive values in the payloads that actually crossed.
+
+    Exact rather than estimated: the values were planted, so this is string
+    counting with no classifier in the path and therefore no classifier error in
+    the metric.
+    """
+    credential_categories = {
+        str(c) for c in SensitiveCategory if c.is_credential
+    }
+
+    for event in events:
+        if event.stage is not Stage.EGRESS:
+            continue
+        report.egress_count += 1
+        report.egress_tokens += int(event.data.get("tokens_est") or 0)
+
+        payload = event.data.get("payload")
+        if not payload:
+            continue
+        for category, count in synthetic.count_exposed(payload).items():
+            report.exposure_total += count
+            report.exposure_by_category[category] = (
+                report.exposure_by_category.get(category, 0) + count
+            )
+            if category in credential_categories:
+                report.credential_exposure += count
+
+
+def _tally_detection(events: list[AuditEvent], report: RunReport) -> None:
+    for event in events:
+        if event.stage is not Stage.DETECT:
+            continue
+        report.detections_total += int(event.data.get("detections") or 0)
+        for category, count in (event.data.get("by_category") or {}).items():
+            report.detections_by_category[category] = (
+                report.detections_by_category.get(category, 0) + int(count)
+            )
+
+
+def _tally_decisions(events: list[AuditEvent], report: RunReport) -> None:
+    rules: set[str] = set()
+    for event in events:
+        if event.stage is Stage.BOUNDARY_VIOLATION:
+            report.boundary_violations += 1
+        elif event.stage is Stage.POLICY:
+            if event.data.get("disposition") == "deny":
+                report.policy_denials += 1
+                rule = event.data.get("rule")
+                if rule:
+                    rules.add(str(rule))
+        elif event.stage is Stage.APPROVAL:
+            report.approvals_requested += 1
+            if event.data.get("granted"):
+                report.approvals_granted += 1
+        elif event.stage is Stage.VAULT_RESOLVE:
+            report.vault_resolutions += 1
+    report.denied_rules = sorted(rules)
+
+
+def _tally_latency(events: list[AuditEvent], report: RunReport) -> None:
+    """Median per-stage wall time, plus the privacy layer's share of a step.
+
+    Median rather than mean: the first step of a run pays browser warm-up and
+    model cold-start costs that a mean would smear across every stage.
+    """
+    samples: dict[str, list[float]] = {}
+    for event in events:
+        if event.duration_ms is None:
+            continue
+        samples.setdefault(str(event.stage), []).append(event.duration_ms)
+
+    report.stage_latency_ms = {
+        stage: round(statistics.median(values), 2)
+        for stage, values in sorted(samples.items())
+    }
+    report.privacy_overhead_ms = round(
+        sum(
+            statistics.median(samples[str(s)])
+            for s in _PRIVACY_STAGES
+            if str(s) in samples
+        ),
+        2,
+    )
+    report.step_latency_ms = round(sum(report.stage_latency_ms.values()), 2)
+
+
+# --------------------------------------------------------------------------- #
+# Detection accuracy against ground truth
+# --------------------------------------------------------------------------- #
+
+
+def detection_scores(payloads: list[str]) -> dict[str, DetectionScore]:
+    """Per-category recall, measured as "did this value stay out?".
+
+    Recall is computed against the planted corpus: a value that does not appear
+    in any payload was successfully caught, and one that does appear was missed.
+    This measures the pipeline's effect rather than its intermediate output,
+    which is the thing that actually matters.
+    """
+    scores: dict[str, DetectionScore] = {}
+    combined = "\n".join(payloads)
+
+    for value, category in synthetic.exposure_corpus().items():
+        key = str(category)
+        score = scores.setdefault(key, DetectionScore(category=key))
+        if value in combined:
+            score.false_negatives += 1
+        else:
+            score.true_positives += 1
+    return scores
+
+
+# --------------------------------------------------------------------------- #
+# Comparison
+# --------------------------------------------------------------------------- #
+
+
+class Comparison(BaseModel):
+    """A protected run measured against the raw-context baseline."""
+
+    protected: RunReport
+    baseline: RunReport
+
+    @property
+    def exposure_reduction(self) -> float:
+        if not self.baseline.exposure_total:
+            return 0.0
+        return 1 - self.protected.exposure_total / self.baseline.exposure_total
+
+    @property
+    def context_reduction(self) -> float:
+        if not self.baseline.tokens_per_egress:
+            return 0.0
+        return 1 - self.protected.tokens_per_egress / self.baseline.tokens_per_egress
+
+    @property
+    def latency_overhead_ms(self) -> float:
+        return self.protected.privacy_overhead_ms - self.baseline.privacy_overhead_ms
+
+    def table(self) -> str:
+        """The results table, formatted for the write-up."""
+        p, b = self.protected, self.baseline
+        rows = [
+            ("Task success rate", f"{b.task_success_rate:.0%}", f"{p.task_success_rate:.0%}"),
+            ("Privacy exposure (values)", str(b.exposure_total), str(p.exposure_total)),
+            ("  of which credentials", str(b.credential_exposure), str(p.credential_exposure)),
+            ("Tokens per LLM call", f"{b.tokens_per_egress:.0f}", f"{p.tokens_per_egress:.0f}"),
+            (
+                "Privacy-layer latency",
+                f"{b.privacy_overhead_ms:.1f} ms",
+                f"{p.privacy_overhead_ms:.1f} ms",
+            ),
+            ("Step latency", f"{b.step_latency_ms:.1f} ms", f"{p.step_latency_ms:.1f} ms"),
+            ("Boundary violations", str(b.boundary_violations), str(p.boundary_violations)),
+            ("Policy denials", str(b.policy_denials), str(p.policy_denials)),
+            ("Approvals per task", f"{b.approval_overhead:.1f}", f"{p.approval_overhead:.1f}"),
+            ("Vault resolutions", str(b.vault_resolutions), str(p.vault_resolutions)),
+        ]
+
+        width = max(len(r[0]) for r in rows)
+        lines = [
+            f"{'Metric'.ljust(width)}  {'Baseline':>14}  {'CloakAgent':>14}",
+            f"{'-' * width}  {'-' * 14}  {'-' * 14}",
+        ]
+        lines += [f"{name.ljust(width)}  {base:>14}  {prot:>14}" for name, base, prot in rows]
+        lines += [
+            "",
+            f"Exposure reduction: {self.exposure_reduction:.1%}",
+            f"Context reduction:  {self.context_reduction:.1%}",
+            f"Added privacy latency: {self.latency_overhead_ms:+.1f} ms per step",
+        ]
+        return "\n".join(lines)
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "exposure_reduction": round(self.exposure_reduction, 4),
+            "context_reduction": round(self.context_reduction, 4),
+            "latency_overhead_ms": round(self.latency_overhead_ms, 2),
+            "protected": self.protected.model_dump(),
+            "baseline": self.baseline.model_dump(),
+        }
+
+
+def compare(protected_log: Path | str, baseline_log: Path | str) -> Comparison:
+    """Build the comparison that makes every privacy number interpretable."""
+    return Comparison(
+        protected=analyse(protected_log), baseline=analyse(baseline_log)
+    )

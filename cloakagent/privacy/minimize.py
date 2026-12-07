@@ -113,9 +113,7 @@ class Minimizer:
             return False
         if not el.visible:
             return False
-        if not el.enabled and not self.include_disabled:
-            return False
-        return True
+        return el.enabled or self.include_disabled
 
     def _rank_by_relevance(
         self, candidates: list[ManifestElement], task: str

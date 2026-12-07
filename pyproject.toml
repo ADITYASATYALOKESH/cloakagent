@@ -75,6 +75,15 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
+[tool.ruff.lint.per-file-ignores]
+# typer.Option/Argument in a default is the library's documented idiom; B008
+# exists for mutable defaults, which these are not.
+"cloakagent/cli.py" = ["B008"]
+# Several tests deliberately assert that *something* rejects bad input without
+# coupling the test to which exception type Pydantic raises for a given
+# violation -- that is an implementation detail, not behavior worth pinning.
+"tests/*" = ["B017"]
+
 [tool.mypy]
 python_version = "3.12"
 warn_return_any = true

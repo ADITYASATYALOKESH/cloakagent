@@ -1,0 +1,226 @@
+# CloakAgent
+
+A privacy-preserving perception layer for computer-use AI agents.
+
+A conventional computer-use agent sends the screen to a remote model: the DOM,
+a screenshot, whatever is visible. That exposes whatever happens to be on screen
+— other people's email, API keys, card numbers, a password manager left open —
+regardless of whether the task needed any of it.
+
+CloakAgent puts a local boundary between the machine and the model. The model
+receives a sanitized, minimized description of the page; protected values are
+restored on-device only when an action genuinely needs them, and only for an
+origin the user has approved.
+
+> **Status:** working prototype for browser tasks, with an evaluation harness.
+> All data in this repository is synthetic. Nothing here authenticates anything.
+
+## The idea in one step
+
+```
+observe → detect → cloak → minimize → ⟦BOUNDARY⟧ → model → policy → approve → resolve → execute
+          ───────────── all local ─────────────┘            └─ remote ─┘   └──── all local ────┘
+```
+
+The model sees `e3 textbox "Password" <password> (sensitive-field)` and is told
+`[PASSWORD_1]` exists. It proposes `type e3 [PASSWORD_1]`. The policy engine
+checks the origin, the user approves if required, and only then does Playwright
+type the real value. The secret never appears in anything the model received.
+
+## Why the boundary is enforced rather than observed
+
+Two mechanisms, both of which can be checked rather than trusted:
+
+**Type separation.** `RawObservation`, `Detection`, and `CloakedManifest` all
+derive from `NeverEgress`. `SanitizedContext` — the only egress-eligible type —
+deliberately does not. An adapter accepts `SanitizedContext` and nothing else, so
+sending raw perception to a model is not a mistake that typechecks, and the
+boundary rejects it at runtime for dynamically constructed calls too.
+
+**Egress re-scan, fail closed.** The outbound payload is re-serialized and
+re-scanned by the same detectors that drove the cloaking. Any hit raises
+`BoundaryViolation`, nothing is transmitted, and the violation is counted. This
+is redundant on the happy path *by design*: its job is to turn a future
+regression in the cloaker into a loud, counted failure instead of a silent leak.
+
+## Results
+
+From `cloakagent eval run` — four browser tasks against local fixture sites,
+scripted model for reproducibility, measured from the audit log the system wrote
+while running:
+
+| Metric | Baseline (raw context) | CloakAgent |
+|---|---:|---:|
+| Task success rate | 75% | 75% |
+| Privacy exposure (planted values) | 116 | **0** |
+|   of which credentials | 40 | **0** |
+| Tokens per model call | 351 | 211 |
+| Privacy-layer latency | ~3.5 ms | ~4.5 ms |
+| Step latency | ~64 ms | ~63 ms |
+| Policy denials | 1 | 1 |
+| Boundary violations | 0 | 0 |
+
+**Exposure reduction 100%. Context reduction 39.9%.** Added privacy-layer
+latency is roughly 1 ms per step — it moves between +0.7 ms and +1.2 ms across
+runs, which is measurement noise at this scale rather than a stable figure. The
+honest summary is that the privacy layer costs ~1 ms against a ~60 ms step, and
+is dwarfed by a real model call.
+
+Exposure is a *count of planted strings*, not a classifier estimate: every
+sensitive value on the fixture pages was planted from `eval/synthetic.py`, so
+ground truth is exact. The baseline is the same loop with cloaking and
+minimization disabled, so the delta is attributable to those two things and
+nothing else.
+
+Task success is identical because the model is scripted — that isolates the
+privacy measurement. Measuring whether sanitized context *suffices* for real
+reasoning requires running the suite against a live backend; see Limitations.
+
+## Install
+
+Requires Python 3.12 (Presidio and spaCy have no 3.13+ wheels yet).
+
+```bash
+py -3.12 -m venv .venv
+.venv/Scripts/python -m pip install -e ".[dev]"
+.venv/Scripts/python -m playwright install chromium
+```
+
+The NER and OCR layers are optional and off by default. For NER:
+`python -m spacy download en_core_web_sm`. For OCR, install Tesseract and pass
+`--ocr`.
+
+## Use
+
+```bash
+# Reproduce the results table (no network, no credentials needed)
+cloakagent eval run
+cloakagent eval report
+
+# Look at the fixture pages the agent sees
+cloakagent eval serve
+
+# Scan some text and see what the detectors find (prints categories, not values)
+cloakagent detect "card 4111111111111111 and aadhaar 3423 4567 8905"
+
+# Write a starter policy, then edit allowed_origins
+cloakagent policy --out policy.yaml
+
+# Run a real task
+export ANTHROPIC_API_KEY=...
+cloakagent run "upload my project report" \
+  --url https://portal.example.edu/submit \
+  --policy policy.yaml
+```
+
+Policy defaults are conservative: reads and writes are automatic, anything that
+submits or destroys asks, and restoring a credential always asks. An empty
+`allowed_origins` denies everything — a missing policy file cannot accidentally
+be a permissive one.
+
+## Layout
+
+```
+cloakagent/
+  core/         types (the NeverEgress boundary), the agent loop, errors
+  perception/   Playwright observer, element-manifest builder
+  privacy/
+    detectors/  structural → patterns → entropy → NER → OCR
+    cloak.py    placeholder engine
+    vault.py    encrypted store, origin-gated resolution
+    minimize.py none | visible_interactive | task_relevant
+    boundary.py the airlock
+  llm/          adapter protocol + anthropic | ollama | mock
+  policy/       risk tiers, YAML rules, approval handlers
+  execute/      Playwright executor, last-moment value resolution
+  audit/        JSONL event log
+  eval/         synthetic corpus, fixture sites, harness, report
+```
+
+## Detection
+
+Five layers, cheapest and most precise first.
+
+1. **Structural** — reads DOM attributes, not text. A field declared
+   `type="password"` collects a password whatever it contains, so this layer
+   identifies credentials *without reading them*. Running it first is a
+   correctness property: the perception layer never reads a credential field's
+   value, so a password never enters the Python process at all.
+2. **Validated patterns** — regex paired with a checksum. Luhn for cards,
+   Verhoeff for Aadhaar, mod-97 for IBAN, holder-type validation for PAN, a
+   decodable header for JWT. Unvalidated regex produces false positives at a
+   rate that makes context reduction meaningless, so validation is a requirement
+   of this layer rather than an enhancement.
+3. **Entropy** — Shannon entropy over token shape, for generated secrets that
+   match no known prefix. Lowest precision of the five, so its thresholds are
+   reported configuration rather than hidden constants.
+4. **Named entities** — Presidio over spaCy, for the categories only context can
+   settle. Presidio's own card/IBAN recognizers are left disabled: the pattern
+   layer already covers those with checksums, which is strictly more precise.
+5. **OCR** — local only. Catches what is visually present but absent from the
+   text manifest. It contributes `Detection` objects, which are `NeverEgress`, so
+   OCR-extracted text has no path to the model — only the *count* of withheld
+   items is reported.
+
+If a detector raises, the pipeline marks the scanned text sensitive in its
+entirety. That degrades usefulness rather than privacy, which is the correct
+direction to fail.
+
+## Against an adversarial page
+
+One rule does the load-bearing work:
+
+> **A protected value never resolves on a non-allowlisted origin.**
+
+A page can prompt-inject the model into proposing exfiltration; the fixture suite
+includes a page that tries. The model is scripted to *comply*, which is the worst
+case. It does not matter: the policy engine denies the action, and the vault
+refuses independently — `resolve()` takes the requesting origin as a mandatory
+argument, read from the live browser rather than from the proposal, so a proposal
+cannot misstate its own destination to obtain a value. Both layers refuse. The
+evaluation records this as a policy denial with zero vault resolutions.
+
+## Limitations
+
+Stated plainly, because they bound what the numbers above mean.
+
+- **Task success is not yet measured under real reasoning.** The reported 75% is
+  a scripted model following a fixed plan, which is what makes the privacy
+  numbers reproducible. Whether sanitized context *suffices* for a frontier model
+  to choose correct actions is the project's other central claim and needs a live
+  backend across a larger suite to support.
+- **The reported exposure reduction is conservative.** Credential-value
+  suppression happens in perception and is unconditional, so even the baseline
+  never reads the password field. A genuinely naive agent would, meaning the real
+  gap is larger than 116 → 0.
+- **Exposure undercounts deliberately.** Values shorter than six characters — a
+  3-digit CVV — cannot be told apart from any coincidental number, so they are
+  excluded from counting (`synthetic.unattributable()`). They are still detected
+  and still protected; they are just not claimed as measured.
+- **Fixture sites, not live ones.** Exact ground truth requires planted data.
+  Real pages would test robustness but could not support an exposure count.
+- **Text-only egress.** Cloaked screenshots are not implemented. The
+  `VisionCloaker` interface is defined so a later ablation can add them; every
+  OCR miss would become a raw pixel leak, so "no pixels left the device" is the
+  stronger and more defensible claim for now.
+- **NER and OCR are off by default** and were off for the reported numbers.
+  Enabling them should raise recall on names and on canvas-rendered content, at a
+  latency cost this table does not include.
+- **Single process.** The agent and the privacy layer share memory, so the
+  guarantee is about what *crosses the boundary*, not about what exists in RAM.
+  Two-process isolation is the natural next step.
+
+## Development
+
+```bash
+.venv/Scripts/python -m pytest              # 332 tests, ~30s
+.venv/Scripts/python -m pytest -m "not browser"   # skip Playwright
+.venv/Scripts/python -m ruff check cloakagent
+```
+
+Audit logs are gitignored. In baseline mode they contain unsanitized page
+content by design — measuring that exposure is the point — so treat them as
+sensitive artifacts.
+
+The design document is in
+[`docs/superpowers/specs/`](docs/superpowers/specs/2026-12-07-cloakagent-browser-loop-design.md).

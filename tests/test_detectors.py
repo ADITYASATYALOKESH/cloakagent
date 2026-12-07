@@ -28,7 +28,6 @@ from cloakagent.privacy.detectors.entropy import (
 from cloakagent.privacy.detectors.patterns import PatternDetector
 from cloakagent.privacy.detectors.structural import StructuralDetector
 
-
 # --------------------------------------------------------------------------- #
 # Layer 2 validators
 # --------------------------------------------------------------------------- #
@@ -501,7 +500,10 @@ class TestDetectorPipeline:
             dom_text="Contact aditya.sharma@example.com",
             elements=[
                 ManifestElement(ref="e1", role="textbox", name="Password", input_type="password"),
-                ManifestElement(ref="e2", role="textbox", name="Email", value="priya.menon@example.org"),
+                ManifestElement(
+                    ref="e2", role="textbox", name="Email",
+                    value="priya.menon@example.org",
+                ),
             ],
         )
         result = pipeline.scan(obs)

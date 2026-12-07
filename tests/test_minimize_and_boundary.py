@@ -18,7 +18,6 @@ from cloakagent.core.types import (
     MinimizationStrategy,
     RawObservation,
     SanitizedContext,
-    SensitiveCategory,
 )
 from cloakagent.eval import synthetic
 from cloakagent.privacy.boundary import EgressRecord, PrivacyBoundary
@@ -46,7 +45,10 @@ def _manifest(n_noise: int = 40) -> CloakedManifest:
         ManifestElement(ref="e4", role="link", name="Privacy policy", cloaked=True),
         ManifestElement(ref="e5", role="heading", name="Welcome", cloaked=True),
         ManifestElement(ref="e6", role="button", name="Hidden action", visible=False, cloaked=True),
-        ManifestElement(ref="e7", role="button", name="Disabled action", enabled=False, cloaked=True),
+        ManifestElement(
+            ref="e7", role="button", name="Disabled action",
+            enabled=False, cloaked=True,
+        ),
     ]
     elements += [
         ManifestElement(ref=f"n{i}", role="link", name=f"Unrelated nav item {i}", cloaked=True)

@@ -27,11 +27,9 @@ from cloakagent.core.types import (
 )
 from cloakagent.eval import synthetic
 from cloakagent.eval.fixtures import FixtureServer
-from cloakagent.execute.executor import ActionExecutor
 from cloakagent.llm.mock import MockLLM
 from cloakagent.perception.browser import BrowserObserver
 from cloakagent.policy.approval import AutoApprove, AutoDeny, ScriptedApproval
-from cloakagent.policy.engine import PolicyEngine
 from cloakagent.policy.rules import Policy
 from cloakagent.privacy.boundary import PrivacyBoundary
 from cloakagent.privacy.cloak import Cloaker

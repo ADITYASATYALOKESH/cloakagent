@@ -23,12 +23,10 @@ from cloakagent.core.errors import (
     StepBudgetExhausted,
 )
 from cloakagent.core.types import (
-    ActionProposal,
     ActionType,
     BoundaryMode,
     Disposition,
     MinimizationStrategy,
-    SanitizedContext,
 )
 from cloakagent.execute.executor import ActionExecutor
 from cloakagent.llm.base import LLMAdapter

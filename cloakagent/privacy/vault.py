@@ -216,7 +216,11 @@ class Vault:
 
     def placeholders_in(self, text: str) -> list[str]:
         """Placeholders appearing in `text` that this vault actually knows."""
-        return [m.group(0) for m in PLACEHOLDER_RE.finditer(text or "") if self.contains(m.group(0))]
+        return [
+            m.group(0)
+            for m in PLACEHOLDER_RE.finditer(text or "")
+            if self.contains(m.group(0))
+        ]
 
     def holds_credential(self, text: str) -> bool:
         """True when `text` references a placeholder for a credential category.
