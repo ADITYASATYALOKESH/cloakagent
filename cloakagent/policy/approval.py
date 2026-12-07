@@ -1,0 +1,156 @@
+"""User approval for actions the policy will not auto-allow.
+
+The prompt shows the risk tier, the action, the target origin, and the
+*categories* of any protected values involved -- never the resolved values. A
+user should never have to read a password in order to authorize its use.
+"""
+
+from __future__ import annotations
+
+from typing import Protocol, runtime_checkable
+
+from cloakagent.core.types import ActionProposal, PolicyDecision, SensitiveCategory
+from cloakagent.privacy.vault import Vault
+
+
+@runtime_checkable
+class ApprovalHandler(Protocol):
+    """Asks the user to authorize an action."""
+
+    def request(
+        self, proposal: ActionProposal, decision: PolicyDecision, origin: str
+    ) -> bool:
+        """Return True to proceed, False to decline."""
+        ...
+
+
+class AutoApprove:
+    """Approves everything. For unattended evaluation runs only.
+
+    Named explicitly so an evaluation that removes the human from the loop is a
+    visible choice in the configuration rather than an accident. The audit log
+    records the handler in use on every approval event.
+    """
+
+    name = "auto-approve"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def request(
+        self, proposal: ActionProposal, decision: PolicyDecision, origin: str
+    ) -> bool:
+        self.calls += 1
+        return True
+
+
+class AutoDeny:
+    """Declines everything. Used to measure the approval-overhead metric.
+
+    Counting how often this fires shows how much the agent *would* have needed
+    to interrupt the user, without a human sitting through the run.
+    """
+
+    name = "auto-deny"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def request(
+        self, proposal: ActionProposal, decision: PolicyDecision, origin: str
+    ) -> bool:
+        self.calls += 1
+        return False
+
+
+class ScriptedApproval:
+    """Replays a fixed sequence of decisions. For deterministic tests."""
+
+    name = "scripted"
+
+    def __init__(self, answers: list[bool], *, default: bool = False) -> None:
+        self.answers = list(answers)
+        self.default = default
+        self.calls = 0
+        self.seen: list[tuple[str, str]] = []
+
+    def request(
+        self, proposal: ActionProposal, decision: PolicyDecision, origin: str
+    ) -> bool:
+        self.seen.append((str(decision.tier), proposal.describe()))
+        self.calls += 1
+        if self.answers:
+            return self.answers.pop(0)
+        return self.default
+
+
+class ConsoleApproval:
+    """Interactive terminal prompt."""
+
+    name = "console"
+
+    def __init__(self, vault: Vault | None = None) -> None:
+        self.vault = vault
+        self.calls = 0
+
+    def request(
+        self, proposal: ActionProposal, decision: PolicyDecision, origin: str
+    ) -> bool:
+        self.calls += 1
+        self._render(proposal, decision, origin)
+        try:
+            answer = input("    Allow this action? [y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            # A non-interactive stream or an interrupt is not consent.
+            print("    No response -- declining.")
+            return False
+        return answer in {"y", "yes"}
+
+    def _render(
+        self, proposal: ActionProposal, decision: PolicyDecision, origin: str
+    ) -> None:
+        categories = self._categories(proposal)
+        try:
+            from rich.console import Console
+            from rich.panel import Panel
+
+            console = Console()
+            lines = [
+                f"[bold]Action[/bold]    {proposal.describe()}",
+                f"[bold]Origin[/bold]    {origin or '(unknown)'}",
+                f"[bold]Risk[/bold]      {decision.tier}",
+                f"[bold]Reason[/bold]    {decision.reason}",
+            ]
+            if categories:
+                lines.append(
+                    f"[bold]Protected[/bold] {', '.join(categories)} "
+                    f"[dim](values stay local and are not shown)[/dim]"
+                )
+            if proposal.reasoning:
+                lines.append(f"[bold]Model[/bold]     {proposal.reasoning}")
+            console.print(
+                Panel("\n".join(lines), title="Approval required", border_style="yellow")
+            )
+        except ImportError:  # pragma: no cover
+            print("\n--- Approval required ---")
+            print(f"  Action:    {proposal.describe()}")
+            print(f"  Origin:    {origin or '(unknown)'}")
+            print(f"  Risk:      {decision.tier}")
+            print(f"  Reason:    {decision.reason}")
+            if categories:
+                print(f"  Protected: {', '.join(categories)} (values not shown)")
+
+    def _categories(self, proposal: ActionProposal) -> list[str]:
+        """Categories of protected values this action would restore.
+
+        Returns category names, never values -- the point of the prompt is to
+        authorize the *use* of a secret without displaying it.
+        """
+        if self.vault is None or not proposal.value:
+            return []
+        found: list[str] = []
+        for placeholder in self.vault.placeholders_in(proposal.value):
+            category: SensitiveCategory | None = self.vault.category_of(placeholder)
+            if category is not None:
+                found.append(str(category))
+        return sorted(set(found))

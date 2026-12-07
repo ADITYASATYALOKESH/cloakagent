@@ -41,28 +41,37 @@ class ProposedAction(BaseModel):
     engineering; `ActionProposal` is the internal type the policy engine and
     executor depend on. Keeping them apart means a wire-format change cannot
     ripple into the policy layer.
+
+    Every field is required and explicitly nullable rather than defaulted. The
+    structured-output schema requires `additionalProperties: false` and a
+    complete `required` list, and a Pydantic default would drop that field from
+    `required` -- so defaults here would silently weaken the constraint that
+    makes a malformed proposal impossible.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     action: ActionType = Field(description="The single action to take now.")
     ref: str | None = Field(
-        default=None,
-        description="Element ref from the ELEMENTS list, e.g. 'e7'. Null for navigate/wait/done.",
+        description="Element ref from the ELEMENTS list, e.g. 'e7'. Null for navigate/wait/done."
     )
     value: str | None = Field(
-        default=None,
         description=(
             "Text to type, or option to select. Use a placeholder such as "
-            "[PASSWORD_1] verbatim for protected values."
-        ),
+            "[PASSWORD_1] verbatim for protected values. Null if not applicable."
+        )
     )
     url: str | None = Field(
-        default=None, description="Destination for a navigate action. Null otherwise."
+        description="Destination for a navigate action. Null otherwise."
     )
     reasoning: str = Field(
-        default="", description="One or two sentences on why this action makes progress."
+        description="One or two sentences on why this action makes progress."
     )
+
+    @classmethod
+    def json_schema(cls) -> dict[str, object]:
+        """The schema sent to the model as an output constraint."""
+        return cls.model_json_schema()
 
     def to_proposal(self) -> ActionProposal:
         return ActionProposal(

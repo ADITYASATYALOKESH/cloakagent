@@ -101,6 +101,7 @@ class Cloaker:
         grouped = scan.by_field()
 
         title = self.cloak_text(observation.title, grouped.get("title", []))
+        page_text = self.cloak_text(observation.dom_text, grouped.get("dom_text", []))
         elements = [self.cloak_element(el, scan, grouped) for el in observation.elements]
 
         # Content OCR found on screen but absent from the text manifest cannot be
@@ -112,12 +113,32 @@ class Cloaker:
         return CloakedManifest(
             host=observation.host,
             title=title,
+            page_text=page_text,
             elements=elements,
             placeholders=self.vault.placeholders(),
             detections_applied=sum(
                 1 for d in scan.detections if d.confidence >= self.min_confidence
             ),
             withheld_visual_items=withheld,
+        )
+
+    @staticmethod
+    def passthrough(observation: RawObservation) -> CloakedManifest:
+        """Build an *uncloaked* manifest for the raw-context baseline.
+
+        This is what a conventional computer-use agent perceives: the page text
+        and every element value, verbatim. It exists only so the evaluation has
+        something to measure against, and it is a static method with an explicit
+        name so it can never be reached by defaulting -- producing an unsanitized
+        manifest requires asking for one.
+        """
+        return CloakedManifest(
+            host=observation.host,
+            title=observation.title,
+            page_text=observation.dom_text,
+            elements=list(observation.elements),
+            placeholders=[],
+            detections_applied=0,
         )
 
     # -- verification ------------------------------------------------------ #

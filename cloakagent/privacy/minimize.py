@@ -78,6 +78,14 @@ class Minimizer:
             step=step,
             url_host=manifest.host,
             page_title=manifest.title,
+            # Only the baseline strategy forwards the page body. Dropping it is
+            # the single largest reduction minimization achieves, and it is also
+            # where most incidental personal data on a page lives.
+            page_text=(
+                manifest.page_text
+                if self.strategy is MinimizationStrategy.NONE
+                else ""
+            ),
             elements=elements,
             available_placeholders=manifest.placeholders,
             history=list(history or []),

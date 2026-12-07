@@ -243,6 +243,14 @@ class CloakedManifest(NeverEgress):
 
     host: str
     title: str
+    page_text: str = ""
+    """The page's visible text, cloaked.
+
+    Carried so the `none` minimization strategy can include it, which is what a
+    conventional raw-context agent sends. The protected strategies omit it
+    entirely -- dropping the page body is one of the largest single reductions
+    minimization achieves.
+    """
     elements: list[ManifestElement] = Field(default_factory=list)
     placeholders: list[str] = Field(default_factory=list)
     detections_applied: int = 0
@@ -281,6 +289,13 @@ class SanitizedContext(BaseModel):
     step: int
     url_host: str
     page_title: str
+    page_text: str = ""
+    """Page body text. Empty under every strategy except `none`.
+
+    The `none` strategy includes it in order to reproduce what a conventional
+    agent sends; the protected strategies leave it empty, which is why they
+    expose so much less.
+    """
     elements: list[ManifestElement] = Field(default_factory=list)
     available_placeholders: list[str] = Field(default_factory=list)
     history: list[str] = Field(default_factory=list)
@@ -301,6 +316,9 @@ class SanitizedContext(BaseModel):
         if self.history:
             lines.append("HISTORY:")
             lines.extend(f"  {i + 1}. {h}" for i, h in enumerate(self.history))
+        if self.page_text:
+            lines.append("PAGE TEXT:")
+            lines.append(self.page_text)
         if self.elements:
             lines.append("ELEMENTS:")
             lines.extend(f"  {el.render()}" for el in self.elements)
