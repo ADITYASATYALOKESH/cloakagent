@@ -354,7 +354,9 @@ def build_agent(
     adapter: LLMAdapter,
     policy: Policy,
     audit_path: Path | str,
-    strategy: MinimizationStrategy = MinimizationStrategy.TASK_RELEVANT,
+    # Not plain TASK_RELEVANT: the sufficiency evaluation shows it cannot
+    # complete a task whose key fact is stated only in prose.
+    strategy: MinimizationStrategy = MinimizationStrategy.TASK_RELEVANT_TEXT,
     boundary_mode: BoundaryMode = BoundaryMode.ENFORCED,
     headless: bool = True,
     enable_ner: bool = False,

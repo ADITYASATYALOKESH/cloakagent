@@ -91,6 +91,7 @@ def _ok_response(**overrides: Any) -> _Response:
         "value": None,
         "url": None,
         "reasoning": "The upload button advances the task.",
+        "missing_context": False,
     }
     action.update(overrides)
     return _Response(content=[_Block("text", json.dumps(action))])
@@ -161,7 +162,7 @@ class TestRequestShape:
         schema = output_config["format"]["schema"]
         assert schema["additionalProperties"] is False
         assert set(schema["required"]) == {
-            "action", "ref", "value", "url", "reasoning"
+            "action", "ref", "value", "url", "reasoning", "missing_context"
         }
 
     def test_effort_is_sent_and_configurable(self) -> None:
@@ -203,7 +204,10 @@ class TestResponseHandling:
         the adapter must search by type rather than position.
         """
         action = json.dumps(
-            {"action": "done", "ref": None, "value": None, "url": None, "reasoning": "ok"}
+            {
+                "action": "done", "ref": None, "value": None, "url": None,
+                "reasoning": "ok", "missing_context": False,
+            }
         )
         response = _Response(
             content=[_Block("thinking", thinking="deliberating"), _Block("text", action)]
@@ -273,7 +277,8 @@ class TestResponseHandling:
                     json.dumps(
                         {
                             "action": "click", "ref": "e7", "value": None,
-                            "url": None, "reasoning": "ok", "surprise": 1,
+                            "url": None, "reasoning": "ok", "missing_context": False,
+                            "surprise": 1,
                         }
                     ),
                 )
