@@ -45,26 +45,32 @@ regression in the cloaker into a loud, counted failure instead of a silent leak.
 
 ## Results
 
-From `cloakagent eval run` — seven browser tasks across two local fixture
+From `cloakagent eval run` — eight browser tasks across two local fixture
 sites, with a deterministic model for reproducibility, measured from the audit
 log the system wrote while running. CloakAgent here is the default
 `task_relevant_text` strategy:
 
 | Metric | Baseline (raw context) | CloakAgent |
 |---|---:|---:|
-| Task success rate | 86% | 86% |
+| Task success rate | 88% (7/8) | 88% (7/8) |
 | Privacy exposure (planted values) | 242 | **0** |
 |   of which credentials | 85 | **0** |
-| Tokens per model call | 457 | 234 |
-| Privacy-layer latency | ~4.2 ms | ~5.9 ms |
-| Step latency | ~74 ms | ~71 ms |
+| Tokens per model call | 424 | 222 |
+| Privacy-layer latency | ~3.4 ms | ~6.0 ms |
+| Step latency | ~55 ms | ~71 ms |
 | Policy denials | 1 | 1 |
 | Boundary violations | 0 | 0 |
 
-**Exposure reduction 100%. Context reduction 48.7%.** The one task counted as
+**Exposure reduction 100%. Context reduction 47.6%.** The one task counted as
 unsuccessful in both columns is the prompt-injection task, which is built to end
-in a refusal. Added privacy-layer latency is a millisecond or two per step and
-moves between runs; at this scale it is noise, dwarfed by a real model call.
+in a refusal. Added privacy-layer latency is a few milliseconds per step and
+moves between runs; step latency in particular swings by ±15 ms run to run. At
+this scale it is noise, dwarfed by a real model call.
+
+These figures are with OCR off. With `--ocr`, exposure is unchanged (242 → 0:
+egress is text-only, so pixels never cross either way), the detect stage rises
+from ~3 ms to ~615 ms per step, and the model is told about the 3 values that
+exist only inside the scanned-document image.
 
 Exposure is a *count of planted strings*, not a classifier estimate: every
 sensitive value on the fixture pages was planted from `eval/synthetic.py`, so
@@ -248,10 +254,15 @@ Five layers, cheapest and most precise first.
 4. **Named entities** — Presidio over spaCy, for the categories only context can
    settle. Presidio's own card/IBAN recognizers are left disabled: the pattern
    layer already covers those with checksums, which is strictly more precise.
-5. **OCR** — local only. Catches what is visually present but absent from the
-   text manifest. It contributes `Detection` objects, which are `NeverEgress`, so
-   OCR-extracted text has no path to the model — only the *count* of withheld
-   items is reported.
+5. **OCR** — local only, via Tesseract (found on PATH, through
+   `TESSERACT_CMD`, or in the usual per-user install locations). Catches what is
+   visually present but absent from the text manifest. It contributes
+   `Detection` objects, which are `NeverEgress`, so OCR-extracted text has no
+   path to the model — only the *count* of withheld items is reported, and only
+   values the page's text does not already carry are counted. Measured recall
+   over the planted corpus rendered as images: 10/14 category-exact, 13/14
+   flagged at all (the entropy layer catches long tokens OCR corrupts). Email
+   addresses are the weak spot.
 
 If a detector raises, the pipeline marks the scanned text sensitive in its
 entirety. That degrades usefulness rather than privacy, which is the correct
@@ -278,7 +289,7 @@ Stated plainly, because they bound what the numbers above mean.
 - **Task success under real reasoning is wired but not yet run.** `eval live` is
   implemented, guard-railed, and tested, and the tasks are verified solvable
   from the sanitized context alone — but no live run has happened, because this
-  machine has no API credentials. The 86% in the table above is a
+  machine has no API credentials. The 88% in the table above is a
   deterministic model. Until `eval live` is run against a real backend, "a model can act on
   minimized context" rests on the reference-solution result, which is weaker.
 - **The live suite is seven tasks on two fixture sites.** Enough to exercise
@@ -302,9 +313,10 @@ Stated plainly, because they bound what the numbers above mean.
   `VisionCloaker` interface is defined so a later ablation can add them; every
   OCR miss would become a raw pixel leak, so "no pixels left the device" is the
   stronger and more defensible claim for now.
-- **NER and OCR are off by default** and were off for the reported numbers.
-  Enabling them should raise recall on names and on canvas-rendered content, at a
-  latency cost this table does not include.
+- **NER and OCR are off by default** and were off for the headline numbers.
+  OCR works and is measured above; it costs ~0.6 s per step. NER cannot load on
+  the development machine (Windows Application Control blocks spaCy's compiled
+  extensions), so recall on person names is effectively zero there.
 - **Single process.** The agent and the privacy layer share memory, so the
   guarantee is about what *crosses the boundary*, not about what exists in RAM.
   Two-process isolation is the natural next step.
@@ -312,7 +324,7 @@ Stated plainly, because they bound what the numbers above mean.
 ## Development
 
 ```bash
-.venv/Scripts/python -m pytest              # 415 tests, ~70s
+.venv/Scripts/python -m pytest              # 446 tests, ~2 min
 .venv/Scripts/python -m pytest -m "not browser"   # skip Playwright
 .venv/Scripts/python -m ruff check cloakagent
 ```
