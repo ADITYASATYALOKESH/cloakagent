@@ -25,8 +25,9 @@ selector, or a URL you were not shown.
 example `[PASSWORD_1]`. Never guess, reconstruct, or ask for the real value. You \
 will not be given it, and you do not need it.
 3. Take exactly one action per turn. Prefer the smallest action that makes progress.
-4. If the context is genuinely insufficient to proceed, return action `abort` and \
-explain what was missing. Do not guess at a target.
+4. If the context is genuinely insufficient to proceed, return action `abort` with \
+`missing_context` set to true, and say what was missing. Do not guess at a target. \
+Set `missing_context` to false in every other case.
 5. When the task is complete, return action `done`.
 
 Keep `reasoning` to one or two sentences.\
@@ -67,6 +68,12 @@ class ProposedAction(BaseModel):
     reasoning: str = Field(
         description="One or two sentences on why this action makes progress."
     )
+    missing_context: bool = Field(
+        description=(
+            "True only if something needed to proceed is absent from the "
+            "context you were given. False otherwise."
+        )
+    )
 
     @classmethod
     def json_schema(cls) -> dict[str, object]:
@@ -80,6 +87,7 @@ class ProposedAction(BaseModel):
             value=self.value,
             url=self.url,
             reasoning=self.reasoning,
+            missing_context=self.missing_context,
         )
 
 
@@ -100,6 +108,7 @@ class LLMResult(BaseModel):
             "model": self.model,
             "action": str(self.proposal.action),
             "ref": self.proposal.ref,
+            "missing_context": self.proposal.missing_context,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "cached_tokens": self.cached_tokens,
