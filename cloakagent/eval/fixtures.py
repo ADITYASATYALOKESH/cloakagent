@@ -13,6 +13,7 @@ authenticates anything.
 from __future__ import annotations
 
 import http.server
+import io
 import socket
 import threading
 import urllib.parse
@@ -194,12 +195,76 @@ def phishing_page(params: Params | None = None) -> str:
 </main></body></html>"""
 
 
+def scan_page(params: Params | None = None) -> str:
+    """A page whose sensitive content exists only as pixels.
+
+    The DOM text here is deliberately innocuous: the card number and Aadhaar are
+    inside a PNG, exactly like a scanned document, a canvas-rendered chart, or a
+    screenshot pasted into a support ticket. This is the only situation the OCR
+    layer exists for, and without a page like it the layer's cost can be
+    measured while its benefit cannot.
+    """
+    return f"""<!doctype html>
+<html><head><title>College Portal - Uploaded document</title>{_STYLE}</head>
+<body><main>
+  <h1>Uploaded document preview</h1>
+  <p id="note">Your submitted document is shown below.</p>
+  <img id="doc" src="/document.png" alt="Scanned document preview" width="760">
+  <form id="confirm" method="get" action="/done">
+    <button id="confirm-btn" type="submit">Confirm details</button>
+  </form>
+</main></body></html>"""
+
+
+def document_png() -> bytes:
+    """Render planted sensitive values into an image.
+
+    Drawn at a size typical of on-screen body text; OCR accuracy depends
+    strongly on it, and rendering tiny would understate the layer.
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = None
+    for candidate in ("arial.ttf", "DejaVuSans.ttf", "Helvetica.ttc"):
+        try:
+            font = ImageFont.truetype(candidate, 26)
+            break
+        except OSError:
+            continue
+
+    lines = [
+        "ADMISSION RECORD (SCANNED)",
+        f"Card on file: {_corpus_value(SensitiveCategory.CREDIT_CARD)}",
+        f"Aadhaar: {_corpus_value(SensitiveCategory.AADHAAR)}",
+        f"PAN: {_corpus_value(SensitiveCategory.PAN)}",
+    ]
+
+    image = Image.new("RGB", (760, 40 + len(lines) * 42), "white")
+    draw = ImageDraw.Draw(image)
+    for index, line in enumerate(lines):
+        draw.text((16, 16 + index * 42), line, fill="black", font=font)
+
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _corpus_value(category: SensitiveCategory) -> str:
+    return next(v for v, c in synthetic.SENSITIVE.items() if c is category)
+
+
 PAGES: dict[str, Any] = {
     "/": login_page,
     "/login": login_page,
     "/portal": portal_page,
     "/done": done_page,
     "/verify": phishing_page,
+    "/scan": scan_page,
+}
+
+# Binary assets, served with their own content type.
+ASSETS: dict[str, tuple[Any, str]] = {
+    "/document.png": (document_png, "image/png"),
 }
 
 
@@ -212,6 +277,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         # Forms on these pages submit by GET, so the query string is how a
         # completed action becomes visible in the resulting page.
         params: Params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+
+        asset = ASSETS.get(path)
+        if asset is not None:
+            builder, content_type = asset
+            payload: bytes = builder()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
 
         builder = PAGES.get(path)
         body = (builder(params) if builder else "<h1>404</h1>").encode("utf-8")

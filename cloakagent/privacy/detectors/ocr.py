@@ -15,12 +15,55 @@ by convention.
 from __future__ import annotations
 
 import io
+import os
+import shutil
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from cloakagent.core.types import Detection
 
 if TYPE_CHECKING:
     from cloakagent.privacy.detectors.base import DetectorPipeline
+
+# Tesseract is a system binary and is frequently not on PATH -- notably when it
+# has been installed per-user, which is the only option on a machine where the
+# installer cannot elevate. Searching the usual locations turns "OCR silently
+# unavailable" into "OCR works", which is worth more than it costs.
+_TESSERACT_CANDIDATES: tuple[str, ...] = (
+    r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+    r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+    "/usr/bin/tesseract",
+    "/usr/local/bin/tesseract",
+    "/opt/homebrew/bin/tesseract",
+)
+
+
+def discover_tesseract() -> str | None:
+    """Locate the Tesseract binary, or None.
+
+    Checks `TESSERACT_CMD` first so a user can be explicit, then PATH, then the
+    conventional install locations including per-user ones under the home
+    directory.
+    """
+    override = os.environ.get("TESSERACT_CMD")
+    if override and Path(override).exists():
+        return override
+
+    on_path = shutil.which("tesseract")
+    if on_path:
+        return on_path
+
+    home = Path.home()
+    candidates = [
+        *(Path(c) for c in _TESSERACT_CANDIDATES),
+        home / "Tesseract-OCR" / "tesseract.exe",
+        home / "AppData" / "Local" / "Programs" / "Tesseract-OCR" / "tesseract.exe",
+        home / ".local" / "bin" / "tesseract",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
+    return None
 
 
 class OcrDetector:
@@ -58,8 +101,10 @@ class OcrDetector:
             import pytesseract
             from PIL import Image  # noqa: F401
 
-            if self.tesseract_cmd:
-                pytesseract.pytesseract.tesseract_cmd = self.tesseract_cmd
+            resolved = self.tesseract_cmd or discover_tesseract()
+            if resolved:
+                pytesseract.pytesseract.tesseract_cmd = resolved
+                self.tesseract_cmd = resolved
             pytesseract.get_tesseract_version()
         except Exception as exc:
             self._unavailable_reason = f"{type(exc).__name__}: {exc}"
@@ -71,9 +116,13 @@ class OcrDetector:
         return self._unavailable_reason
 
     def config(self) -> dict[str, object]:
+        # Resolve availability first: it is what runs discovery and populates
+        # `tesseract_cmd`, so reading the path before it would report None.
+        available = self.available
         return {
             "language": self.language,
-            "available": self.available,
+            "binary": self.tesseract_cmd,
+            "available": available,
             "unavailable_reason": self._unavailable_reason,
         }
 

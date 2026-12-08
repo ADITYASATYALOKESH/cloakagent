@@ -54,6 +54,14 @@ class RunReport(BaseModel):
 
     detections_total: int = 0
     detections_by_category: dict[str, int] = Field(default_factory=dict)
+    ocr_detections: int = 0
+    withheld_visual_items: int = 0
+    """Sensitive items found on screen but absent from the text manifest.
+
+    Reported separately from `detections_total` because these are the only
+    findings the OCR layer contributes that the DOM path could not have made,
+    and so the only evidence that enabling OCR did anything.
+    """
 
     boundary_violations: int = 0
     policy_denials: int = 0
@@ -165,12 +173,16 @@ def _tally_exposure(events: list[AuditEvent], report: RunReport) -> None:
 
 def _tally_detection(events: list[AuditEvent], report: RunReport) -> None:
     for event in events:
-        if event.stage is not Stage.DETECT:
-            continue
-        report.detections_total += int(event.data.get("detections") or 0)
-        for category, count in (event.data.get("by_category") or {}).items():
-            report.detections_by_category[category] = (
-                report.detections_by_category.get(category, 0) + int(count)
+        if event.stage is Stage.DETECT:
+            report.detections_total += int(event.data.get("detections") or 0)
+            report.ocr_detections += int(event.data.get("ocr_detections") or 0)
+            for category, count in (event.data.get("by_category") or {}).items():
+                report.detections_by_category[category] = (
+                    report.detections_by_category.get(category, 0) + int(count)
+                )
+        elif event.stage is Stage.CLOAK:
+            report.withheld_visual_items += int(
+                event.data.get("withheld_visual_items") or 0
             )
 
 
