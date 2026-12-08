@@ -278,9 +278,9 @@ class TestOcrDoesNotChangeExposure:
     """
 
     def _run(self, tmp_path, *, enable_ocr: bool):
+        from cloakagent.core.types import ActionProposal, ActionType
         from cloakagent.eval.harness import Configuration, EvalTask, Harness
         from cloakagent.eval.report import analyse
-        from cloakagent.core.types import ActionProposal, ActionType
 
         task = EvalTask(
             task_id="scan-only",

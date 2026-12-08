@@ -272,6 +272,16 @@ class MinimizationStrategy(StrEnum):
     NONE = "none"
     VISIBLE_INTERACTIVE = "visible_interactive"
     TASK_RELEVANT = "task_relevant"
+    TASK_RELEVANT_TEXT = "task_relevant_text"
+    """`task_relevant` plus the few lines of (cloaked) page text that share
+    vocabulary with the task.
+
+    Exists because dropping the page body outright makes any task whose key
+    fact lives in prose -- a reference number in a notice, a deadline in a
+    paragraph -- unsolvable, and the model cannot tell why. Comparing this
+    strategy with `task_relevant` measures what that costs in context and buys
+    in task success.
+    """
 
 
 class SanitizedContext(BaseModel):
@@ -289,11 +299,11 @@ class SanitizedContext(BaseModel):
     url_host: str
     page_title: str
     page_text: str = ""
-    """Page body text. Empty under every strategy except `none`.
+    """Page body text.
 
-    The `none` strategy includes it in order to reproduce what a conventional
-    agent sends; the protected strategies leave it empty, which is why they
-    expose so much less.
+    The `none` strategy includes all of it, to reproduce what a conventional
+    agent sends. `task_relevant_text` includes only the few task-relevant lines,
+    already cloaked. The other protected strategies leave it empty.
     """
     elements: list[ManifestElement] = Field(default_factory=list)
     available_placeholders: list[str] = Field(default_factory=list)
@@ -368,6 +378,14 @@ class ActionProposal(BaseModel):
     value: str | None = None
     url: str | None = None
     reasoning: str = ""
+    missing_context: bool = False
+    """The model says the context lacked something it needed to proceed.
+
+    The cost side of minimization. Without a structured signal, an agent that
+    gives up because the minimizer dropped the one element it needed is
+    indistinguishable from one that simply failed, and the context-reduction
+    figure looks free.
+    """
 
     @property
     def is_terminal(self) -> bool:

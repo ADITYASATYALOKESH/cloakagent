@@ -41,7 +41,9 @@ def run(
     backend: str = typer.Option("anthropic", "--backend", help="anthropic | ollama"),
     model: str | None = typer.Option(None, "--model", help="Override the model id."),
     strategy: str = typer.Option(
-        "task_relevant", "--strategy", help="none | visible_interactive | task_relevant"
+        "task_relevant_text",
+        "--strategy",
+        help="none | visible_interactive | task_relevant | task_relevant_text",
     ),
     audit: Path = typer.Option(
         Path("runs/session.jsonl"), "--audit", help="Where to write the audit log."
@@ -215,7 +217,7 @@ def eval_live(
     model: str | None = typer.Option(None, "--model", help="Override the model id."),
     effort: str = typer.Option("medium", "--effort", help="low | medium | high | xhigh"),
     strategy: str = typer.Option(
-        "task_relevant", "--strategy", help="Minimization strategy to evaluate."
+        "task_relevant_text", "--strategy", help="Minimization strategy to evaluate."
     ),
     only: str | None = typer.Option(
         None, "--only", help="Comma-separated task ids to run. Default: all."
@@ -378,6 +380,10 @@ def _report_live(outcome: dict[str, Any], tasks: list[Any]) -> None:
         )
         _echo(f"Boundary violations: {report.boundary_violations}")
         _echo(
+            f"Missing-context reports: {report.missing_context_reports}"
+            "  (agent said the minimized view lacked something)"
+        )
+        _echo(
             f"Tokens: {report.egress_tokens:,} est. sent across "
             f"{report.egress_count} model calls"
         )
@@ -390,6 +396,65 @@ def _report_live(outcome: dict[str, Any], tasks: list[Any]) -> None:
                 "reporting artifact -- inspect the EGRESS events in the log.",
                 style="red",
             )
+
+
+@eval_app.command("sufficiency")
+def eval_sufficiency(
+    results: Path = typer.Option(
+        Path("eval/sufficiency"), "--results", help="Directory for audit logs."
+    ),
+    top_k: str = typer.Option(
+        "5,10,20,40", "--top-k", help="Comma-separated ranking cut-offs to sweep."
+    ),
+    json_out: Path | None = typer.Option(
+        None, "--json", help="Also write the rows as JSON."
+    ),
+    headed: bool = typer.Option(False, "--headed", help="Show the browser window."),
+) -> None:
+    """Measure what each minimization strategy costs in task success.
+
+    Runs the unscripted suite under reference solvers that read only the
+    sanitized context, across every strategy and a sweep of the ranking
+    cut-off. Needs no network and no credentials. Shows whether the
+    information a task needs survives minimization -- not whether a model
+    would find it, which is what `eval live` measures.
+    """
+    import json
+
+    from cloakagent.eval.harness import (
+        Harness,
+        live_suite,
+        sufficiency_configurations,
+    )
+    from cloakagent.eval.reference import ReferenceAdapter
+    from cloakagent.eval.report import sufficiency_rows, sufficiency_table
+
+    try:
+        ks = tuple(int(k) for k in top_k.split(",") if k.strip())
+    except ValueError:
+        _echo(f"--top-k must be comma-separated integers, got {top_k!r}.", style="red")
+        raise typer.Exit(code=2) from None
+
+    tasks = live_suite()
+    configs = sufficiency_configurations(ks)
+    harness = Harness(
+        results_dir=results,
+        headless=not headed,
+        adapter_factory=lambda task: ReferenceAdapter(task.task_id),
+    )
+    outcome = harness.run_live(tasks=tasks, configurations=configs)
+    rows = sufficiency_rows(outcome, tasks, configs)
+
+    _echo("")
+    print(sufficiency_table(rows))
+
+    if json_out:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(
+            json.dumps([r.model_dump() for r in rows], indent=2), encoding="utf-8"
+        )
+        _echo("")
+        _echo(f"Wrote {json_out}")
 
 
 @eval_app.command("serve")

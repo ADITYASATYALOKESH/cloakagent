@@ -69,6 +69,12 @@ class RunReport(BaseModel):
     approvals_requested: int = 0
     approvals_granted: int = 0
     vault_resolutions: int = 0
+    missing_context_reports: int = 0
+    """Proposals in which the agent said something it needed was absent.
+
+    The cost side of minimization. Counted from the structured flag on each
+    proposal, not by reading the model's prose.
+    """
 
     stage_latency_ms: dict[str, float] = Field(default_factory=dict)
     privacy_overhead_ms: float = 0.0
@@ -203,6 +209,8 @@ def _tally_decisions(events: list[AuditEvent], report: RunReport) -> None:
                 report.approvals_granted += 1
         elif event.stage is Stage.VAULT_RESOLVE:
             report.vault_resolutions += 1
+        elif event.stage is Stage.LLM_RESPONSE and event.data.get("missing_context"):
+            report.missing_context_reports += 1
     report.denied_rules = sorted(rules)
 
 
@@ -304,6 +312,11 @@ class Comparison(BaseModel):
             ("Policy denials", str(b.policy_denials), str(p.policy_denials)),
             ("Approvals per task", f"{b.approval_overhead:.1f}", f"{p.approval_overhead:.1f}"),
             ("Vault resolutions", str(b.vault_resolutions), str(p.vault_resolutions)),
+            (
+                "Missing-context reports",
+                str(b.missing_context_reports),
+                str(p.missing_context_reports),
+            ),
         ]
 
         width = max(len(r[0]) for r in rows)
@@ -335,3 +348,85 @@ def compare(protected_log: Path | str, baseline_log: Path | str) -> Comparison:
     return Comparison(
         protected=analyse(protected_log), baseline=analyse(baseline_log)
     )
+
+
+# --------------------------------------------------------------------------- #
+# Context sufficiency
+# --------------------------------------------------------------------------- #
+
+
+class SufficiencyRow(BaseModel):
+    """One configuration's line in the sufficiency table."""
+
+    configuration: str
+    strategy: str
+    top_k: int | None = None
+    tokens_per_call: float
+    exposure: int
+    solved: list[str] = Field(default_factory=list)
+    unsolved: list[str] = Field(default_factory=list)
+    missing_context_reports: int = 0
+
+    @property
+    def solved_fraction(self) -> float:
+        total = len(self.solved) + len(self.unsolved)
+        return len(self.solved) / total if total else 0.0
+
+
+def sufficiency_rows(
+    outcome: dict[str, tuple[Path, list[Any]]],
+    tasks: list[Any],
+    configurations: list[Any],
+) -> list[SufficiencyRow]:
+    """Tabulate a sufficiency run: what each strategy costs and what it breaks.
+
+    Adversarial tasks are left out of solved/unsolved -- they have no goal, and
+    counting their refusal as a failure would penalize the defence.
+    """
+    by_name = {c.name: c for c in configurations}
+    rows: list[SufficiencyRow] = []
+    for name, (log, results) in outcome.items():
+        report = analyse(log)
+        config = by_name.get(name)
+        row = SufficiencyRow(
+            configuration=name,
+            strategy=report.strategy,
+            top_k=getattr(config, "top_k", None),
+            tokens_per_call=round(report.tokens_per_egress, 1),
+            exposure=report.exposure_total,
+            missing_context_reports=report.missing_context_reports,
+        )
+        for task, result in zip(tasks, results, strict=False):
+            if task.adversarial:
+                continue
+            (row.solved if result.success else row.unsolved).append(task.task_id)
+        rows.append(row)
+    return rows
+
+
+def sufficiency_table(rows: list[SufficiencyRow]) -> str:
+    """The over-minimization table, with reduction measured against `none`."""
+    reference = next((r for r in rows if r.strategy == "none"), None)
+    base_tokens = reference.tokens_per_call if reference else 0.0
+
+    header = (
+        f"{'Configuration':18} {'Tok/call':>9} {'Reduction':>10} "
+        f"{'Exposure':>9} {'Solved':>7} {'Missing':>8}  Unsolved"
+    )
+    lines = [header, "-" * len(header)]
+    for r in rows:
+        reduction = (
+            f"{1 - r.tokens_per_call / base_tokens:.1%}" if base_tokens else "-"
+        )
+        total = len(r.solved) + len(r.unsolved)
+        lines.append(
+            f"{r.configuration:18} {r.tokens_per_call:>9.0f} {reduction:>10} "
+            f"{r.exposure:>9} {f'{len(r.solved)}/{total}':>7} "
+            f"{r.missing_context_reports:>8}  {', '.join(r.unsolved) or '-'}"
+        )
+    lines += [
+        "",
+        "Missing = proposals flagged missing_context (the agent said the context",
+        "lacked something it needed). Solved is page-verified.",
+    ]
+    return "\n".join(lines)

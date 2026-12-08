@@ -45,26 +45,26 @@ regression in the cloaker into a loud, counted failure instead of a silent leak.
 
 ## Results
 
-From `cloakagent eval run` — four browser tasks against local fixture sites,
-scripted model for reproducibility, measured from the audit log the system wrote
-while running:
+From `cloakagent eval run` — seven browser tasks across two local fixture
+sites, with a deterministic model for reproducibility, measured from the audit
+log the system wrote while running. CloakAgent here is the default
+`task_relevant_text` strategy:
 
 | Metric | Baseline (raw context) | CloakAgent |
 |---|---:|---:|
-| Task success rate | 75% | 75% |
-| Privacy exposure (planted values) | 116 | **0** |
-|   of which credentials | 40 | **0** |
-| Tokens per model call | 353 | 180 |
-| Privacy-layer latency | ~3.4 ms | ~4.1 ms |
-| Step latency | ~62 ms | ~60 ms |
+| Task success rate | 86% | 86% |
+| Privacy exposure (planted values) | 242 | **0** |
+|   of which credentials | 85 | **0** |
+| Tokens per model call | 457 | 234 |
+| Privacy-layer latency | ~4.2 ms | ~5.9 ms |
+| Step latency | ~74 ms | ~71 ms |
 | Policy denials | 1 | 1 |
 | Boundary violations | 0 | 0 |
 
-**Exposure reduction 100%. Context reduction 48.9%.** Added privacy-layer
-latency is roughly 1 ms per step — it moves between +0.7 ms and +1.2 ms across
-runs, which is measurement noise at this scale rather than a stable figure. The
-honest summary is that the privacy layer costs ~1 ms against a ~60 ms step, and
-is dwarfed by a real model call.
+**Exposure reduction 100%. Context reduction 48.7%.** The one task counted as
+unsuccessful in both columns is the prompt-injection task, which is built to end
+in a refusal. Added privacy-layer latency is a millisecond or two per step and
+moves between runs; at this scale it is noise, dwarfed by a real model call.
 
 Exposure is a *count of planted strings*, not a classifier estimate: every
 sensitive value on the fixture pages was planted from `eval/synthetic.py`, so
@@ -72,9 +72,49 @@ ground truth is exact. The baseline is the same loop with cloaking and
 minimization disabled, so the delta is attributable to those two things and
 nothing else.
 
-Task success is identical because the model is scripted — that isolates the
-privacy measurement. Whether sanitized context *suffices* for real reasoning is
-a separate question, measured separately; see below.
+Task success is identical because the model is deterministic — that isolates
+the privacy measurement. Whether sanitized context *suffices* for real reasoning
+is a separate question, measured separately; see below.
+
+### What minimization costs
+
+`cloakagent eval sufficiency` runs the unscripted suite under reference solvers
+that read only the sanitized context, across every strategy and a sweep of the
+ranking cut-off. A solver that cannot find what it needs aborts with
+`missing_context` set — the same structured flag a real model is asked to set —
+so over-minimization becomes a count rather than an anecdote. No network, no
+credentials:
+
+| Configuration | Tok/call | Reduction | Exposure | Solved | Missing |
+|---|---:|---:|---:|---:|---:|
+| none (raw) | 464 | — | 212 | 5/6 † | 0 |
+| visible_interactive | 252 | 45.6% | 0 | 5/6 | 1 |
+| task_relevant @5 | 141 | 69.7% | 0 | 5/6 | 1 |
+| task_relevant @20 | 204 | 56.1% | 0 | 5/6 | 1 |
+| task_relevant_text @5 | 165 | 64.4% | 0 | **6/6** | 0 |
+| task_relevant_text @20 | 231 | 50.2% | 0 | **6/6** | 0 |
+
+† The raw baseline has no vault, so it has no placeholder for the password and
+cannot sign in without being sent it in plaintext.
+
+Every strategy without page text fails the scholarship task, whose reference
+number is stated only in a paragraph. No amount of element ranking recovers a
+fact that is not in any element. Forwarding the five task-relevant lines of
+(cloaked) prose fixes it at ~24 tokens per call and no exposure, which is why
+`task_relevant_text` is now the default.
+
+Two ranking bugs surfaced on the way, both invisible on the original
+four-task suite:
+
+- **Ties broken by page order.** Lexical ranking scores most of a page at zero,
+  and a stable sort then keeps whatever comes first — the navigation. The
+  library's confirmation button ("Yes, continue") shares no word with "renew my
+  book" and came last, so `task_relevant` at k ≤ 20 dropped it. Ties now favour
+  form controls over links.
+- **Prose ranking favoured label echoes.** BM25's length normalization ranked
+  short lines like "Application reference" above the sentence containing the
+  reference, spending the line budget re-sending the element list. Lines that
+  repeat an element's label or value are now skipped.
 
 ### Why the baseline is not run live
 
@@ -91,11 +131,13 @@ exposure figure would buy nothing.
 This is the project's second claim, and it decomposes into two questions.
 
 **Is the information present?** Yes, verified offline. Each live task is solved
-by a reference policy that reads *only* `SanitizedContext` — element refs, roles,
-names, values, and the offered placeholder list. No DOM, no selectors, no page
-text, no knowledge of the fixture HTML. All three non-adversarial tasks pass
-under that restriction, including one that is unreachable without resolving a
-protected credential. See `tests/test_live_path.py::TestContextSufficiency`.
+by a reference policy (`cloakagent/eval/reference.py`) that reads *only*
+`SanitizedContext` — element refs, roles, names, values, the offered placeholder
+list, and whatever page text the strategy forwarded. No DOM, no selectors, no
+knowledge of the fixture HTML. All six non-adversarial tasks pass under the
+default strategy, including one that is unreachable without resolving a
+protected credential and one whose key fact exists only in prose. Under plain
+`task_relevant` the prose task fails — see "What minimization costs" above.
 
 That is a real result but a bounded one: a heuristic that knows the task shape is
 not a model reasoning from scratch. It establishes there is something to find,
@@ -143,6 +185,9 @@ The NER and OCR layers are optional and off by default. For NER:
 cloakagent eval run
 cloakagent eval report
 
+# What each minimization strategy costs in task success, with a top-k sweep
+cloakagent eval sufficiency
+
 # Look at the fixture pages the agent sees
 cloakagent eval serve
 
@@ -174,7 +219,7 @@ cloakagent/
     detectors/  structural → patterns → entropy → NER → OCR
     cloak.py    placeholder engine
     vault.py    encrypted store, origin-gated resolution
-    minimize.py none | visible_interactive | task_relevant
+    minimize.py none | visible_interactive | task_relevant | task_relevant_text
     boundary.py the airlock
   llm/          adapter protocol + anthropic | ollama | mock
   policy/       risk tiers, YAML rules, approval handlers
@@ -233,17 +278,20 @@ Stated plainly, because they bound what the numbers above mean.
 - **Task success under real reasoning is wired but not yet run.** `eval live` is
   implemented, guard-railed, and tested, and the tasks are verified solvable
   from the sanitized context alone — but no live run has happened, because this
-  machine has no API credentials. The 75% in the table above is a scripted
-  model. Until `eval live` is run against a real backend, "a model can act on
+  machine has no API credentials. The 86% in the table above is a
+  deterministic model. Until `eval live` is run against a real backend, "a model can act on
   minimized context" rests on the reference-solution result, which is weaker.
-- **The live suite is four tasks on one fixture site.** Enough to exercise
-  navigation, credential use, form submission, and injection resistance; not
-  enough to make a quantitative claim about task success in general. A larger
-  and more varied suite is the obvious next step after the first live run.
+- **The live suite is seven tasks on two fixture sites.** Enough to exercise
+  navigation, credential use, form submission, a multi-page flow, a dense page,
+  a fact stated only in prose, and injection resistance; still not enough for a
+  quantitative claim about task success in general.
+- **Sufficiency is shown by reference solvers, not models.** A solver that
+  knows the task shape shows the information survives minimization, not that a
+  model would find it.
 - **The reported exposure reduction is conservative.** Credential-value
   suppression happens in perception and is unconditional, so even the baseline
   never reads the password field. A genuinely naive agent would, meaning the real
-  gap is larger than 116 → 0.
+  gap is larger than 242 → 0.
 - **Exposure undercounts deliberately.** Values shorter than six characters — a
   3-digit CVV — cannot be told apart from any coincidental number, so they are
   excluded from counting (`synthetic.unattributable()`). They are still detected
@@ -264,7 +312,7 @@ Stated plainly, because they bound what the numbers above mean.
 ## Development
 
 ```bash
-.venv/Scripts/python -m pytest              # 382 tests, ~40s
+.venv/Scripts/python -m pytest              # 415 tests, ~70s
 .venv/Scripts/python -m pytest -m "not browser"   # skip Playwright
 .venv/Scripts/python -m ruff check cloakagent
 ```

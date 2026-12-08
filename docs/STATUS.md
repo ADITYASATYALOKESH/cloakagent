@@ -1,11 +1,9 @@
 # CloakAgent — status
 
-Last updated 2026-12-07. Kept current so the project's state is readable without
+Last updated 2026-12-08. Kept current so the project's state is readable without
 reconstructing it from commits.
 
-- **Tests:** 382 passing (~40 s), ruff clean
-- **Source:** ~7,200 lines across 44 modules; ~4,400 lines of tests
-- **Commits:** 6 on `main`, working tree clean
+- **Tests:** 415 passing (~70 s), ruff clean
 
 ---
 
@@ -39,6 +37,10 @@ a failed install reports success.
 .venv/Scripts/python -m cloakagent.cli eval report
 .venv/Scripts/python -m cloakagent.cli eval report --json eval/results/report.json
 
+# What each minimization strategy costs in task success (top-k sweep)
+.venv/Scripts/python -m cloakagent.cli eval sufficiency
+.venv/Scripts/python -m cloakagent.cli eval sufficiency --top-k 3,5,10 --json eval/sufficiency.json
+
 # Inspect the fixture pages the agent sees
 .venv/Scripts/python -m cloakagent.cli eval serve
 
@@ -57,7 +59,7 @@ export ANTHROPIC_API_KEY=...        # or: ant auth login
 # Always check the cost ceiling first
 .venv/Scripts/python -m cloakagent.cli eval live --dry-run
 
-# Task success under real reasoning (~$0.61 upper bound, asks before sending)
+# Task success under real reasoning (~$1.08 upper bound, asks before sending)
 .venv/Scripts/python -m cloakagent.cli eval live
 .venv/Scripts/python -m cloakagent.cli eval live --only sign-in-with-protected-password
 .venv/Scripts/python -m cloakagent.cli eval live --backend ollama --model llama3.1:8b
@@ -92,7 +94,7 @@ Once the package is installed, `cloakagent ...` works in place of
 | 1. Structural (DOM attributes, `autocomplete`, labels) | works |
 | 2. Validated patterns (Luhn, Verhoeff, mod-97, PAN, JWT, key prefixes, PEM) | works |
 | 3. Shannon entropy for unprefixed secrets | works |
-| 4. Presidio/spaCy NER | implemented, **unverified** — model not downloaded |
+| 4. Presidio/spaCy NER | implemented, **cannot load here** — Windows Application Control blocks spaCy's compiled extensions |
 | 5. Local OCR via Tesseract | implemented, **unverified** — binary not installed |
 | Fail-closed on detector crash | works |
 | Per-field span scoping | works |
@@ -107,7 +109,9 @@ Once the package is installed, `cloakagent ...` works in place of
 | Seeded vs observed placeholders (only seeded are offered) | works |
 | Subdomain allowlisting that resists suffix spoofing | works |
 | Right-to-left cloaking (offset-safe) | works |
-| Three minimization strategies | works |
+| Four minimization strategies (incl. task-relevant page text) | works |
+| Ranking tie-break: form controls over links | works |
+| Prose lines duplicating element labels skipped | works |
 | Enforced boundary: type separation + fail-closed re-scan | works |
 | Placeholder spans excluded from the re-scan | works |
 
@@ -119,6 +123,7 @@ Once the package is installed, `cloakagent ...` works in place of
 | Ollama (local) | implemented, **never called live** |
 | Mock (scripted / responder) | works |
 | Structured-output constrained proposals | works (verified via fake client) |
+| `missing_context` flag in the wire schema | works (verified via fake client) |
 | Refusal, `max_tokens`, thinking-block handling | works (verified via fake client) |
 | Typed error translation | works (verified via fake client) |
 
@@ -142,62 +147,78 @@ Once the package is installed, `cloakagent ...` works in place of
 |---|---|
 | JSONL audit log, per-stage timings | works |
 | Synthetic corpus as single source of ground truth | works |
-| Generated fixture sites, query-reflecting | works |
+| Generated fixture sites, query-reflecting | works — two sites, seven tasks |
 | Attacker origin for injection testing | works |
 | Scripted suite + baseline comparison | works |
 | Metrics: exposure, context reduction, latency, denials, approvals | works |
 | Unscripted live suite, page-verified success | works (not yet run live) |
+| Reference solvers over `SanitizedContext` | works (`eval/reference.py`) |
+| Sufficiency sweep: strategy × top-k, missing-context count | works (`eval sufficiency`) |
 | Cost estimation with upper bound | works |
 
 ---
 
 ## What works
 
-Everything in the scripted path, end to end, against a real browser:
+Everything in the deterministic path, end to end, against a real browser:
 
-- **Zero exposure.** 116 planted values reach the baseline; 0 reach the
+- **Zero exposure.** 242 planted values reach the baseline; 0 reach any
   protected configuration. Counted, not estimated.
-- **48.9% context reduction** at equal task success.
-- **~1 ms privacy overhead** on a ~60 ms step.
+- **48.7% context reduction** for the default `task_relevant_text`, at equal
+  task success (86% both; the miss is the injection task, which is meant to end
+  in a refusal).
+- **~1–2 ms privacy overhead** on a ~70 ms step.
 - **Injection resistance.** The adversarial page is denied even when the model
   is scripted to comply, with no vault resolution recorded.
 - **Placeholder round-trip.** The model emits `[PASSWORD_1]`, never sees the
   value, and the page receives the real one — page-verified.
-- **Context sufficiency (bounded).** All three non-adversarial live tasks are
-  solvable by reference policies reading only `SanitizedContext`.
+- **Over-minimization is measured.** `eval sufficiency` (reference solvers,
+  page-verified):
+
+  | Configuration | Tok/call | Reduction | Solved | Missing-context |
+  |---|---:|---:|---:|---:|
+  | none (raw) | 464 | — | 5/6 † | 0 |
+  | visible_interactive | 252 | 45.6% | 5/6 | 1 |
+  | task_relevant @5 / @20 / @40 | 141 / 204 / 246 | 69.7 / 56.1 / 46.9% | 5/6 | 1 |
+  | task_relevant_text @5 / @20 / @40 | 165 / 231 / 273 | 64.4 / 50.2 / 41.3% | 6/6 | 0 |
+
+  † no vault, so no password placeholder. Exposure is 0 for every protected row.
+
+  Reading it: dropping page text and furniture (`none` → `visible`) is ~46% of
+  the reduction; element ranking adds 10–24 points depending on k. Without page
+  text the scholarship task is unsolvable at every k, so `task_relevant_text`
+  is now the default for `run`, `eval live`, and `build_agent`.
 
 ## What doesn't work, or isn't proven
 
 | Gap | Why it matters |
 |---|---|
 | **No live model run.** `eval live` is built and tested but has never called an API — no credentials on this machine. | The second central claim ("a real model can act on minimized context") rests only on reference solutions, which are weaker evidence. |
-| **NER layer unverified.** Code is written; `en_core_web_sm` was never downloaded. | Names, orgs, and locations are currently undetected. Recall on person-name PII is effectively zero. |
+| **NER layer cannot run on this machine.** Importing spaCy fails: Windows Application Control blocks its compiled extensions (`phrasematcher`, `ner`). Downloading the model would not help. | Names, orgs, and locations are currently undetected. Recall on person-name PII is effectively zero. Needs another machine, or an allow-rule for the venv. |
 | **OCR layer unverified.** Code is written; Tesseract is not installed. | Canvas-rendered and image-based sensitive content is undetected. |
-| **Four tasks, one fixture site.** | Not enough to make a quantitative claim about task success in general. |
+| **Seven tasks, two fixture sites.** | Better, still not enough for a general claim about task success. |
+| **Sufficiency is shown by solvers that know the task shape.** | Shows the information survives minimization, not that a model finds it. Page-text selection is lexical, so a task phrased with different words from the page can still lose its fact. |
+| **Page text weakens the "never selected" defence slightly.** Forwarded lines are cloaked, but a value no detector recognizes, on a line that shares a word with the task, now crosses where under `task_relevant` it would not. | Bounded at five lines of 200 chars; measured exposure is 0, but that is over detected values only. |
 | **Exposure reduction is conservative.** Credential-value suppression is unconditional in perception, so the baseline never reads the password either. | The true gap versus a naive agent is larger than 116 → 0; the number understates the result. |
 | **Single process.** | The guarantee is about what crosses the boundary, not about what exists in RAM. |
 | **No vision cloaking.** | Interface defined, unimplemented. "No pixels left the device" is the current, stronger claim. |
-| **BM25 ranking is weak on dense pages.** At `top_k=20` on a 24-candidate page it filters little. | Context reduction comes mostly from dropping page text, not from ranking. Worth measuring separately. |
+| **Ranking is lexical.** | Measured now: it contributes 10–24 points of reduction on top of dropping text. A control whose label shares no word with the task survives only through the role tie-break, which is a heuristic. |
 
 ---
 
 ## Next steps, in the order I would do them
 
-1. **Run `eval live`.** One command, ~$0.61, closes the single largest gap in the
-   project. Everything else is secondary until this number exists.
-2. **Install the NER model and Tesseract, then re-measure.** Both layers are
-   written and unverified, which is the worst state for code to be in — it
-   either works and the recall numbers improve, or it does not and the claim
-   about five layers needs qualifying. `python -m spacy download en_core_web_sm`.
-3. **Widen the task suite.** Ten to fifteen tasks across two or three fixture
-   sites, including multi-page flows and at least one task that genuinely needs
-   information the minimizer might drop — the interesting failure mode is
-   over-minimization, and the current suite cannot produce it.
-4. **Measure ranking in isolation.** Separate the reduction from dropping page
-   text from the reduction from element ranking, and sweep `top_k`. Right now
-   they are conflated, and the ranking contribution may be near zero.
-5. **Add an over-minimization metric.** Count how often the agent reports that
-   something necessary was missing. That is the cost side of minimization and it
-   is currently unmeasured, which makes the reduction figure look free.
-6. **Two-process isolation.** The strongest remaining structural improvement,
+1. **Run `eval live`.** One command, ~$1.08 upper bound, closes the single
+   largest gap in the project. The live run now also reports missing-context
+   flags, so a model failing for lack of context is distinguishable from one
+   failing for other reasons.
+2. **Get NER running somewhere.** spaCy cannot load on this machine (Application
+   Control). Either add an allow-rule for the venv or measure on another machine;
+   until then, person-name recall is zero and the five-layer claim needs
+   qualifying.
+3. **A paraphrase task.** One whose goal shares no vocabulary with the prose that
+   carries its fact ("the number in the notice" vs "application reference").
+   Lexical page-text selection should fail it; that would size the remaining
+   over-minimization risk and motivate (or not) an embedding-based selector.
+4. **Two-process isolation.** The strongest remaining structural improvement,
    and the natural answer to "the agent process still holds raw bytes".
