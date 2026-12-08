@@ -3,7 +3,7 @@
 Last updated 2026-12-08. Kept current so the project's state is readable without
 reconstructing it from commits.
 
-- **Tests:** 446 passing (~2 min, incl. 21 OCR tests), ruff clean
+- **Tests:** 459 passing (~2 min, incl. 21 OCR tests), ruff clean
 
 ---
 
@@ -146,6 +146,7 @@ Once the package is installed, `cloakagent ...` works in place of
 | Feature | State |
 |---|---|
 | JSONL audit log, per-stage timings | works |
+| Per-task change report (`reports/*.md`, `*.json`, `index.jsonl`): detected, cloaked, sent, changed | works — written after every task; value-free by construction and by test |
 | Synthetic corpus as single source of ground truth | works |
 | Generated fixture sites, query-reflecting | works — two sites, eight tasks |
 | Pixel-only fixture (`/scan`: card, Aadhaar, PAN inside a PNG) | works |

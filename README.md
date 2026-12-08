@@ -210,6 +210,29 @@ cloakagent run "upload my project report" \
   --policy policy.yaml
 ```
 
+### Change reports
+
+Every task the agent runs — through `cloakagent run`, the evaluation harness, or
+`AgentCore.run` directly — writes a change report next to its audit log, in a
+`reports/` folder (for `run`, `runs/reports/` by default, or `--report-dir`):
+
+- `<run>-<task>.md` — readable: what was **detected** (by category), what was
+  **cloaked** (each placeholder, and whether the user authorized it or it was
+  seen on the page), what was **sent** to the model (calls, tokens, boundary
+  blocks, missing-context flags), and what **changed** (each action, its policy
+  decision and approval, protected values filled in, hosts visited), step by
+  step.
+- `<run>-<task>.json` — the same, machine-readable.
+- `index.jsonl` — one line per task, appended, so the history of runs can be
+  read back by the system.
+
+Reports are built only from the audit log and carry categories, counts,
+placeholders, element refs, rule names and hostnames — never a sensitive
+value. Payloads, free-text reasons and error details are left out because they
+can quote one; a test runs the raw-context baseline, confirms its audit log
+contains planted values, and asserts the reports built from it contain none.
+Set `write_reports=False` on `AgentCore` to turn them off.
+
 Policy defaults are conservative: reads and writes are automatic, anything that
 submits or destroys asks, and restoring a credential always asks. An empty
 `allowed_origins` denies everything — a missing policy file cannot accidentally
@@ -324,7 +347,7 @@ Stated plainly, because they bound what the numbers above mean.
 ## Development
 
 ```bash
-.venv/Scripts/python -m pytest              # 446 tests, ~2 min
+.venv/Scripts/python -m pytest              # 459 tests, ~2 min
 .venv/Scripts/python -m pytest -m "not browser"   # skip Playwright
 .venv/Scripts/python -m ruff check cloakagent
 ```

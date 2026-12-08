@@ -285,6 +285,16 @@ class Vault:
             "by_category": by_category,
             "allowed_origins": sorted(self.allowed_origins),
             "denied_resolutions": len(self.denied_resolutions),
+            # Per-entry views carry the placeholder and category, never the
+            # value. Recorded so a change report can say what was cloaked.
+            "placeholders": [
+                {
+                    "placeholder": view["placeholder"],
+                    "category": view["category"],
+                    "seeded": view["seeded"],
+                }
+                for view in (e.audit_view() for e in self._entries.values())
+            ],
         }
 
     # -- lifecycle --------------------------------------------------------- #

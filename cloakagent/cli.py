@@ -48,6 +48,11 @@ def run(
     audit: Path = typer.Option(
         Path("runs/session.jsonl"), "--audit", help="Where to write the audit log."
     ),
+    report_dir: Path | None = typer.Option(
+        None,
+        "--report-dir",
+        help="Where to write the change report. Defaults to reports/ beside the audit log.",
+    ),
     headed: bool = typer.Option(False, "--headed", help="Show the browser window."),
     ner: bool = typer.Option(False, "--ner", help="Enable the NER detection layer."),
     ocr: bool = typer.Option(False, "--ocr", help="Enable the local OCR layer."),
@@ -88,6 +93,7 @@ def run(
         enable_ner=ner,
         enable_ocr=ocr,
         seed_values=seed or None,
+        report_dir=report_dir,
     )
 
     try:
@@ -102,6 +108,10 @@ def run(
         style="green" if result.success else "red",
     )
     _echo(f"Steps: {result.steps}   Audit: {audit}")
+    if agent.last_report:
+        _echo(f"Change report: {agent.last_report['markdown']}")
+    elif agent.report_error:
+        _echo(f"Change report could not be written: {agent.report_error}", style="yellow")
     _echo(
         f"Boundary violations: {result.boundary_violations}   "
         f"Policy denials: {result.policy_denials}   "

@@ -14,6 +14,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from cloakagent.audit.change_report import (
+    build_change_report,
+    task_events,
+    write_change_report,
+)
 from cloakagent.audit.events import Stage
 from cloakagent.audit.log import AuditLog
 from cloakagent.core.errors import (
@@ -86,6 +91,8 @@ class AgentCore:
         approval: ApprovalHandler | None = None,
         ocr: OcrDetector | None = None,
         upload_paths: dict[str, str] | None = None,
+        report_dir: Path | str | None = None,
+        write_reports: bool = True,
     ) -> None:
         self.observer = observer
         self.pipeline = pipeline
@@ -105,6 +112,15 @@ class AgentCore:
         self.history: list[str] = []
         self.notes: list[str] = []
         self.approvals_requested = 0
+
+        # A change report is written after every task, next to the audit log
+        # unless told otherwise. See `cloakagent/audit/change_report.py`.
+        self.write_reports = write_reports
+        self.report_dir = (
+            Path(report_dir) if report_dir else self.audit.path.parent / "reports"
+        )
+        self.last_report: dict[str, Path] | None = None
+        self.report_error: str | None = None
 
     # -- public ------------------------------------------------------------ #
 
@@ -128,7 +144,26 @@ class AgentCore:
         self.audit.end_task(
             success=result.success, steps=result.steps, reason=result.reason
         )
+        self._write_report(task_id)
         return result
+
+    def _write_report(self, task_id: str) -> None:
+        """Write this task's change report from the audit log just recorded.
+
+        A reporting failure must never turn a completed task into a failed one,
+        so it is kept on `report_error` rather than raised.
+        """
+        self.last_report = None
+        self.report_error = None
+        if not self.write_reports:
+            return
+        try:
+            events = task_events(self.audit.path, self.audit.run_id, task_id)
+            self.last_report = write_change_report(
+                build_change_report(events), self.report_dir
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            self.report_error = f"{type(exc).__name__}: {exc}"
 
     def _loop(self, task: str) -> TaskResult:
         for step in range(1, self.policy.max_steps + 1):
@@ -365,6 +400,7 @@ def build_agent(
     seed_values: dict[Any, str] | None = None,
     upload_paths: dict[str, str] | None = None,
     top_k: int = 25,
+    report_dir: Path | str | None = None,
 ) -> AgentCore:
     """Assemble a full agent.
 
@@ -417,4 +453,5 @@ def build_agent(
         approval=approval,
         ocr=ocr,
         upload_paths=upload_paths,
+        report_dir=report_dir,
     )
