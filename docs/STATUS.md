@@ -3,7 +3,7 @@
 Last updated 2026-12-08. Kept current so the project's state is readable without
 reconstructing it from commits.
 
-- **Tests:** 415 passing (~70 s), ruff clean
+- **Tests:** 435 passing (~2 min, incl. 20 OCR tests), ruff clean
 
 ---
 
@@ -84,7 +84,7 @@ Once the package is installed, `cloakagent ...` works in place of
 | Element manifest with stable per-step refs (`e1..eN`) | works |
 | Ref → locator resolution kept on-device | works |
 | Credential field values never read into the process | works |
-| Screenshot capture (for the OCR layer only) | works, off by default |
+| Screenshot capture (for the OCR layer only) | works, off by default (`--ocr`) |
 | Stale-ref rejection rather than guessing a target | works |
 
 ### Detection — `cloakagent/privacy/detectors/`
@@ -95,7 +95,7 @@ Once the package is installed, `cloakagent ...` works in place of
 | 2. Validated patterns (Luhn, Verhoeff, mod-97, PAN, JWT, key prefixes, PEM) | works |
 | 3. Shannon entropy for unprefixed secrets | works |
 | 4. Presidio/spaCy NER | implemented, **cannot load here** — Windows Application Control blocks spaCy's compiled extensions |
-| 5. Local OCR via Tesseract | implemented, **unverified** — binary not installed |
+| 5. Local OCR via Tesseract | works — binary auto-discovered (`TESSERACT_CMD`, PATH, per-user installs); off by default |
 | Fail-closed on detector crash | works |
 | Per-field span scoping | works |
 
@@ -147,7 +147,9 @@ Once the package is installed, `cloakagent ...` works in place of
 |---|---|
 | JSONL audit log, per-stage timings | works |
 | Synthetic corpus as single source of ground truth | works |
-| Generated fixture sites, query-reflecting | works — two sites, seven tasks |
+| Generated fixture sites, query-reflecting | works — two sites, eight tasks |
+| Pixel-only fixture (`/scan`: card, Aadhaar, PAN inside a PNG) | works |
+| OCR detections and withheld-visual-item counts in the report | works, but the withheld count is inflated — see gaps |
 | Attacker origin for injection testing | works |
 | Scripted suite + baseline comparison | works |
 | Metrics: exposure, context reduction, latency, denials, approvals | works |
@@ -164,10 +166,15 @@ Everything in the deterministic path, end to end, against a real browser:
 
 - **Zero exposure.** 242 planted values reach the baseline; 0 reach any
   protected configuration. Counted, not estimated.
-- **48.7% context reduction** for the default `task_relevant_text`, at equal
-  task success (86% both; the miss is the injection task, which is meant to end
+- **47.6% context reduction** for the default `task_relevant_text`, at equal
+  task success (7/8 both; the miss is the injection task, which is meant to end
   in a refusal).
-- **~1–2 ms privacy overhead** on a ~70 ms step.
+- **~3 ms privacy overhead** per step with OCR off.
+- **OCR works locally.** Per the measurement recorded in `tests/test_ocr.py`, over the planted corpus rendered as images:
+  category-exact recall 10/14, flagged-at-all recall 13/14 — where OCR corrupts
+  a long token, the entropy layer still flags it. Emails are the weak spot (OCR
+  drops dots, the address fails validation). OCR-extracted text never reaches
+  the model.
 - **Injection resistance.** The adversarial page is denied even when the model
   is scripted to comply, with no vault resolution recorded.
 - **Placeholder round-trip.** The model emits `[PASSWORD_1]`, never sees the
@@ -195,11 +202,13 @@ Everything in the deterministic path, end to end, against a real browser:
 |---|---|
 | **No live model run.** `eval live` is built and tested but has never called an API — no credentials on this machine. | The second central claim ("a real model can act on minimized context") rests only on reference solutions, which are weaker evidence. |
 | **NER layer cannot run on this machine.** Importing spaCy fails: Windows Application Control blocks its compiled extensions (`phrasematcher`, `ner`). Downloading the model would not help. | Names, orgs, and locations are currently undetected. Recall on person-name PII is effectively zero. Needs another machine, or an allow-rule for the venv. |
-| **OCR layer unverified.** Code is written; Tesseract is not installed. | Canvas-rendered and image-based sensitive content is undetected. |
-| **Seven tasks, two fixture sites.** | Better, still not enough for a general claim about task success. |
+| **`withheld_visual_items` overcounts.** It is meant to count sensitive items seen on screen but absent from the text manifest, but it counts *every* OCR detection. On a full run with `--ocr`: 216 reported, of which 3 come from the pixel-only page; the other 213 are sidebar values the DOM path already found and cloaked. | The report figure is not "what OCR alone caught", and the note sent to the model ("N sensitive items are visible but were withheld") overstates N the same way. Exposure is unaffected. Fix: drop OCR detections whose value matches a DOM detection on the same step before counting. |
+| **OCR adds no exposure reduction, by design.** Egress is text-only, so pixels never cross; exposure is 242 → 0 with or without `--ocr`. | OCR's benefit here is awareness (the model can be told something was withheld), not protection. It becomes protective only if screenshots are ever sent. |
+| **OCR is slow.** The detect stage goes from ~3 ms to ~615 ms per step; a step from ~70 ms to ~730 ms. | Acceptable next to a real model call, but it is why OCR stays off by default. Could be limited to steps whose page contains images or canvases. |
+| **Eight tasks, two fixture sites.** | Better, still not enough for a general claim about task success. |
 | **Sufficiency is shown by solvers that know the task shape.** | Shows the information survives minimization, not that a model finds it. Page-text selection is lexical, so a task phrased with different words from the page can still lose its fact. |
 | **Page text weakens the "never selected" defence slightly.** Forwarded lines are cloaked, but a value no detector recognizes, on a line that shares a word with the task, now crosses where under `task_relevant` it would not. | Bounded at five lines of 200 chars; measured exposure is 0, but that is over detected values only. |
-| **Exposure reduction is conservative.** Credential-value suppression is unconditional in perception, so the baseline never reads the password either. | The true gap versus a naive agent is larger than 116 → 0; the number understates the result. |
+| **Exposure reduction is conservative.** Credential-value suppression is unconditional in perception, so the baseline never reads the password either. | The true gap versus a naive agent is larger than 242 → 0; the number understates the result. |
 | **Single process.** | The guarantee is about what crosses the boundary, not about what exists in RAM. |
 | **No vision cloaking.** | Interface defined, unimplemented. "No pixels left the device" is the current, stronger claim. |
 | **Ranking is lexical.** | Measured now: it contributes 10–24 points of reduction on top of dropping text. A control whose label shares no word with the task survives only through the role tie-break, which is a heuristic. |
@@ -212,13 +221,15 @@ Everything in the deterministic path, end to end, against a real browser:
    largest gap in the project. The live run now also reports missing-context
    flags, so a model failing for lack of context is distinguishable from one
    failing for other reasons.
-2. **Get NER running somewhere.** spaCy cannot load on this machine (Application
+2. **Fix the `withheld_visual_items` overcount** (see gaps). Small, and it
+   corrects a number reported both to the reader and to the model.
+3. **Get NER running somewhere.** spaCy cannot load on this machine (Application
    Control). Either add an allow-rule for the venv or measure on another machine;
    until then, person-name recall is zero and the five-layer claim needs
    qualifying.
-3. **A paraphrase task.** One whose goal shares no vocabulary with the prose that
+4. **A paraphrase task.** One whose goal shares no vocabulary with the prose that
    carries its fact ("the number in the notice" vs "application reference").
    Lexical page-text selection should fail it; that would size the remaining
    over-minimization risk and motivate (or not) an embedding-based selector.
-4. **Two-process isolation.** The strongest remaining structural improvement,
+5. **Two-process isolation.** The strongest remaining structural improvement,
    and the natural answer to "the agent process still holds raw bytes".
