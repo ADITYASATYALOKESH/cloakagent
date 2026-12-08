@@ -14,6 +14,7 @@ import pytest
 
 from cloakagent.core.errors import VaultAccessDenied, VaultError
 from cloakagent.core.types import (
+    Detection,
     ManifestElement,
     RawObservation,
     SensitiveCategory,
@@ -401,12 +402,12 @@ class TestCloakObservation:
         withheld, and nothing about what.
         """
         obs = self._observation()
-        ocr_dets, _ = pipeline.scan_text(
-            "visible on screen: 4111111111111111", field="ocr"
-        )
+        # A PAN that appears only in pixels: the page text does not carry it.
+        ocr_dets, _ = pipeline.scan_text("visible on screen: ABCPE1234K", field="ocr")
+        assert ocr_dets
         manifest = Cloaker(vault).apply(obs, pipeline.scan(obs), ocr_detections=ocr_dets)
-        assert manifest.withheld_visual_items == len(ocr_dets)
-        assert manifest.withheld_visual_items > 0
+        assert manifest.withheld_visual_items == 1
+        assert "ABCPE1234K" not in manifest.model_dump_json()
 
     def test_seeding_the_vault_returns_placeholders(self, vault: Vault) -> None:
         """How credentials enter the system: supplied out of band by the user.
@@ -426,3 +427,81 @@ class TestCloakObservation:
     def test_seeding_skips_empty_values(self, vault: Vault) -> None:
         mapping = Cloaker(vault).seed({SensitiveCategory.PASSWORD: ""})
         assert mapping == {}
+
+
+class TestWithheldVisualItems:
+    """`withheld_visual_items` counts only what the text channel lacks."""
+
+    @staticmethod
+    def _ocr(text: str) -> Detection:
+        return Detection(
+            start=0, end=len(text), category=SensitiveCategory.CREDIT_CARD,
+            confidence=0.99, detector="ocr-test", text=text, source="ocr",
+            field="ocr",
+        )
+
+    @staticmethod
+    def _page(dom_text: str) -> RawObservation:
+        return RawObservation(url="https://portal.test/", title="t", dom_text=dom_text)
+
+    def test_value_also_in_the_dom_is_not_withheld(self) -> None:
+        page = self._page("Card on file: 4111111111111111")
+        assert Cloaker.count_withheld(page, [self._ocr("4111111111111111")]) == 0
+
+    def test_pixel_only_value_is_withheld(self) -> None:
+        """The negative control: without it, a count stuck at 0 would pass."""
+        page = self._page("Your document is shown below.")
+        assert Cloaker.count_withheld(page, [self._ocr("4111111111111111")]) == 1
+
+    def test_ocr_spacing_differences_still_match(self) -> None:
+        page = self._page("Aadhaar 3423 4567 8905")
+        assert Cloaker.count_withheld(page, [self._ocr("342345678905")]) == 0
+
+    def test_values_in_element_labels_count_as_carried(self) -> None:
+        page = RawObservation(
+            url="https://portal.test/", title="t", dom_text="",
+            elements=[ManifestElement(ref="e1", role="textbox", value="ABCPE1234K")],
+        )
+        assert Cloaker.count_withheld(page, [self._ocr("abcpe1234k")]) == 0
+
+    def test_repeated_value_counts_once(self) -> None:
+        page = self._page("nothing here")
+        dets = [self._ocr("4111111111111111"), self._ocr("4111 1111 1111 1111")]
+        assert Cloaker.count_withheld(page, dets) == 1
+
+    def test_short_values_are_counted_conservatively(self) -> None:
+        """A 3-digit match inside the page proves nothing, so it counts."""
+        page = self._page("Room 417, fee 417")
+        assert Cloaker.count_withheld(page, [self._ocr("417")]) == 1
+
+    def test_corrupted_numeric_value_errs_toward_counting(self) -> None:
+        """Numeric identifiers match exactly only: one digit off is a different
+        card, and calling it "already on the page" could hide a real one."""
+        page = self._page("Card 4111111111111111")
+        assert Cloaker.count_withheld(page, [self._ocr("4111111111111112")]) == 1
+
+    def test_ocr_corrupted_key_still_matches_the_dom_token(self) -> None:
+        """Measured on the fixture: OCR reads GB82 as G882 and I as l."""
+        page = self._page(
+            "IBAN GB82WEST12345698765432 key AIzaSyB1cD3fG5hJ7kL9mN1pQ3rS5tU7vW9xY1z"
+        )
+        dets = [
+            self._ocr("G882WEST12345698765432"),
+            self._ocr("AlzaSyB1cD34GShJ7KLOMN1pQ3rSStU7WW9XY"),
+        ]
+        assert Cloaker.count_withheld(page, dets) == 0
+
+    def test_unrelated_long_key_is_not_fuzzily_matched(self) -> None:
+        page = self._page("token AKIAIOSFODNN7EXAMPLE and ghp_aB3dEfGhIjKlMnOpQrStUv")
+        assert Cloaker.count_withheld(page, [self._ocr("sk-live-9Q2xZ7mP4kR8tW1vB6nY3")]) == 1
+
+    def test_apply_reports_the_deduplicated_count(
+        self, vault: Vault, pipeline: DetectorPipeline
+    ) -> None:
+        page = self._page("Card 4111111111111111")
+        manifest = Cloaker(vault).apply(
+            page,
+            pipeline.scan(page),
+            ocr_detections=[self._ocr("4111111111111111"), self._ocr("ABCPE1234K")],
+        )
+        assert manifest.withheld_visual_items == 1

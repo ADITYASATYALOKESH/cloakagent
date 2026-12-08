@@ -3,7 +3,7 @@
 Last updated 2026-12-08. Kept current so the project's state is readable without
 reconstructing it from commits.
 
-- **Tests:** 435 passing (~2 min, incl. 20 OCR tests), ruff clean
+- **Tests:** 446 passing (~2 min, incl. 21 OCR tests), ruff clean
 
 ---
 
@@ -149,7 +149,7 @@ Once the package is installed, `cloakagent ...` works in place of
 | Synthetic corpus as single source of ground truth | works |
 | Generated fixture sites, query-reflecting | works — two sites, eight tasks |
 | Pixel-only fixture (`/scan`: card, Aadhaar, PAN inside a PNG) | works |
-| OCR detections and withheld-visual-item counts in the report | works, but the withheld count is inflated — see gaps |
+| OCR detections and withheld-visual-item counts in the report | works — withheld counts only values the text channel lacks |
 | Attacker origin for injection testing | works |
 | Scripted suite + baseline comparison | works |
 | Metrics: exposure, context reduction, latency, denials, approvals | works |
@@ -202,7 +202,7 @@ Everything in the deterministic path, end to end, against a real browser:
 |---|---|
 | **No live model run.** `eval live` is built and tested but has never called an API — no credentials on this machine. | The second central claim ("a real model can act on minimized context") rests only on reference solutions, which are weaker evidence. |
 | **NER layer cannot run on this machine.** Importing spaCy fails: Windows Application Control blocks its compiled extensions (`phrasematcher`, `ner`). Downloading the model would not help. | Names, orgs, and locations are currently undetected. Recall on person-name PII is effectively zero. Needs another machine, or an allow-rule for the venv. |
-| **`withheld_visual_items` overcounts.** It is meant to count sensitive items seen on screen but absent from the text manifest, but it counts *every* OCR detection. On a full run with `--ocr`: 216 reported, of which 3 come from the pixel-only page; the other 213 are sidebar values the DOM path already found and cloaked. | The report figure is not "what OCR alone caught", and the note sent to the model ("N sensitive items are visible but were withheld") overstates N the same way. Exposure is unaffected. Fix: drop OCR detections whose value matches a DOM detection on the same step before counting. |
+| **`withheld_visual_items` has a small residual overcount.** It counts OCR findings absent from the page's text (exact match on letters and digits; approximate match for long mixed tokens OCR tends to corrupt). A full `--ocr` run reports 5: the 3 genuinely pixel-only values on `/scan`, plus 2 OCR misreads of values that are also in the DOM (a PAN with one digit misread, a truncated key at 79% similarity). Before the fix it reported 216. | The error is deliberately an overcount, so the model is never told less was withheld than really was. Purely numeric identifiers are matched exactly by design: one digit off is a different card. |
 | **OCR adds no exposure reduction, by design.** Egress is text-only, so pixels never cross; exposure is 242 → 0 with or without `--ocr`. | OCR's benefit here is awareness (the model can be told something was withheld), not protection. It becomes protective only if screenshots are ever sent. |
 | **OCR is slow.** The detect stage goes from ~3 ms to ~615 ms per step; a step from ~70 ms to ~730 ms. | Acceptable next to a real model call, but it is why OCR stays off by default. Could be limited to steps whose page contains images or canvases. |
 | **Eight tasks, two fixture sites.** | Better, still not enough for a general claim about task success. |
@@ -221,15 +221,13 @@ Everything in the deterministic path, end to end, against a real browser:
    largest gap in the project. The live run now also reports missing-context
    flags, so a model failing for lack of context is distinguishable from one
    failing for other reasons.
-2. **Fix the `withheld_visual_items` overcount** (see gaps). Small, and it
-   corrects a number reported both to the reader and to the model.
-3. **Get NER running somewhere.** spaCy cannot load on this machine (Application
+2. **Get NER running somewhere.** spaCy cannot load on this machine (Application
    Control). Either add an allow-rule for the venv or measure on another machine;
    until then, person-name recall is zero and the five-layer claim needs
    qualifying.
-4. **A paraphrase task.** One whose goal shares no vocabulary with the prose that
+3. **A paraphrase task.** One whose goal shares no vocabulary with the prose that
    carries its fact ("the number in the notice" vs "application reference").
    Lexical page-text selection should fail it; that would size the remaining
    over-minimization risk and motivate (or not) an embedding-based selector.
-5. **Two-process isolation.** The strongest remaining structural improvement,
+4. **Two-process isolation.** The strongest remaining structural improvement,
    and the natural answer to "the agent process still holds raw bytes".

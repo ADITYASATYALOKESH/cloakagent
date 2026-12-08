@@ -277,7 +277,7 @@ class TestOcrDoesNotChangeExposure:
     This is why OCR is off by default, and why the default is not a hedge.
     """
 
-    def _run(self, tmp_path, *, enable_ocr: bool):
+    def _run(self, tmp_path, *, enable_ocr: bool, start_path: str = "/scan"):
         from cloakagent.core.types import ActionProposal, ActionType
         from cloakagent.eval.harness import Configuration, EvalTask, Harness
         from cloakagent.eval.report import analyse
@@ -285,7 +285,7 @@ class TestOcrDoesNotChangeExposure:
         task = EvalTask(
             task_id="scan-only",
             goal="review the uploaded document and confirm the details",
-            start_path="/scan",
+            start_path=start_path,
             script=[ActionProposal(action=ActionType.DONE, reasoning="reviewed")],
         )
         harness = Harness(results_dir=tmp_path, enable_ocr=enable_ocr)
@@ -299,6 +299,19 @@ class TestOcrDoesNotChangeExposure:
         report = self._run(tmp_path, enable_ocr=True)
         assert report.withheld_visual_items > 0
         assert report.ocr_detections > 0
+
+    def test_on_screen_values_already_in_the_dom_are_not_withheld(
+        self, tmp_path
+    ) -> None:
+        """The portal's sidebar is visible to OCR *and* present in the DOM.
+
+        OCR finds plenty there, but none of it is pixel-only, so nothing counts
+        as withheld. Before this was fixed, every OCR detection counted: a full
+        run reported 216 withheld against 3 genuinely pixel-only.
+        """
+        report = self._run(tmp_path, enable_ocr=True, start_path="/portal")
+        assert report.ocr_detections > 0, "OCR must see the sidebar, or this proves nothing"
+        assert report.withheld_visual_items == 0
 
     def test_without_ocr_that_content_is_simply_unseen(self, tmp_path) -> None:
         report = self._run(tmp_path, enable_ocr=False)

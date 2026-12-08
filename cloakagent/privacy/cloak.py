@@ -12,6 +12,8 @@ sensitive values.
 
 from __future__ import annotations
 
+import difflib
+
 from cloakagent.core.types import (
     CloakedManifest,
     Detection,
@@ -108,7 +110,7 @@ class Cloaker:
         # cloaked in place -- it lives in pixels, not in any string the model will
         # receive. The count is reported so the model knows something was withheld
         # without learning anything about it.
-        withheld = len(ocr_detections or [])
+        withheld = self.count_withheld(observation, ocr_detections or [])
 
         return CloakedManifest(
             host=observation.host,
@@ -123,6 +125,78 @@ class Cloaker:
             ),
             withheld_visual_items=withheld,
         )
+
+    # Below this many alphanumerics, finding an OCR value inside the page text
+    # proves nothing -- "417" occurs in any page with numbers -- so a short value
+    # is conservatively counted as withheld rather than assumed already handled.
+    MIN_MATCHABLE_CHARS = 6
+
+    # Fuzzy matching is confined to long mixed letter/digit tokens -- keys,
+    # IBANs, JWTs -- which is where OCR misreads characters (I/l, B/8). Purely
+    # numeric identifiers must match exactly: a card number one digit off is a
+    # different card, and treating it as "already on the page" would hide a
+    # genuinely pixel-only value.
+    FUZZY_MIN_CHARS = 16
+    FUZZY_COVERAGE = 0.8
+
+    @classmethod
+    def count_withheld(
+        cls, observation: RawObservation, ocr_detections: list[Detection]
+    ) -> int:
+        """Distinct OCR findings that the text channel does not carry.
+
+        Counting every OCR detection would also count everything visible on
+        screen that is *also* in the DOM -- values the text path already found
+        and cloaked -- and overstate, both in the report and in the note sent to
+        the model, what exists only as pixels. On the fixture suite that was 216
+        reported against 3 genuinely pixel-only.
+
+        Comparison is on letters and digits only, case-folded: OCR routinely
+        drops or inserts spaces and punctuation ("3423 4567 8905" read as
+        "342345678905"). Long mixed tokens may also match approximately, since
+        OCR corrupts those characters. Anything still unmatched is counted, so
+        the residual error is an overcount -- the safe direction for a figure
+        whose job is to say that something was withheld.
+        """
+        texts = [text for _field, _source, text in observation.scannable_texts()]
+        haystack = "\n".join(cls._alnum(text) for text in texts)
+        tokens = {
+            key
+            for text in texts
+            for word in text.split()
+            if len(key := cls._alnum(word)) >= cls.MIN_MATCHABLE_CHARS
+        }
+
+        withheld: set[str] = set()
+        for detection in ocr_detections:
+            key = cls._alnum(detection.text)
+            if not key:
+                continue
+            carried = len(key) >= cls.MIN_MATCHABLE_CHARS and (
+                key in haystack or cls._fuzzy_carried(key, tokens)
+            )
+            if not carried:
+                withheld.add(key)
+        return len(withheld)
+
+    @classmethod
+    def _fuzzy_carried(cls, key: str, tokens: set[str]) -> bool:
+        """Whether an OCR-corrupted long token is plausibly one on the page."""
+        mixed = any(c.isalpha() for c in key) and any(c.isdigit() for c in key)
+        if len(key) < cls.FUZZY_MIN_CHARS or not mixed:
+            return False
+        for token in tokens:
+            if len(token) < cls.FUZZY_COVERAGE * len(key):
+                continue
+            matcher = difflib.SequenceMatcher(None, key, token, autojunk=False)
+            matched = sum(block.size for block in matcher.get_matching_blocks())
+            if matched >= cls.FUZZY_COVERAGE * len(key):
+                return True
+        return False
+
+    @staticmethod
+    def _alnum(text: str) -> str:
+        return "".join(c for c in text.casefold() if c.isalnum())
 
     @staticmethod
     def passthrough(observation: RawObservation) -> CloakedManifest:
