@@ -503,6 +503,7 @@ def build_agent(
     profile: str = "standard",
     secrets: list[tuple[Any, str, list[str]]] | None = None,
     on_progress: Callable[[str], None] | None = None,
+    settle_ms: int = 300,
 ) -> AgentCore:
     """Assemble a full agent.
 
@@ -554,8 +555,11 @@ def build_agent(
     if secrets:
         Cloaker(vault).seed_bound(secrets)
 
+    # Real pages render after load; wait for the DOM to go quiet before each
+    # observation. The fixture evaluation builds its own observer without this
+    # wait, so its latency figures stay comparable.
     observer = BrowserObserver(
-        headless=headless, capture_screenshots=ocr is not None
+        headless=headless, capture_screenshots=ocr is not None, settle_ms=settle_ms
     )
     observer.start()
 

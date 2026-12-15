@@ -24,15 +24,27 @@ from cloakagent.privacy.detectors.structural import StructuralDetector
 # or autocomplete marks it as a credential, the value is reported as null rather
 # than collected, so a password does not enter the Python process at all -- there
 # is nothing to leak into a log, a traceback, or a crash dump.
+#
+# Traversal covers open shadow roots and same-origin iframes, in document order.
+# Each collected element is stamped with `data-cloakagent-ref="<nonce>:<ref>"`
+# so execution can find *that* element again. Resolving by position instead
+# breaks as soon as perception and execution disagree about what counts -- on a
+# page with shadow DOM, Playwright's selector engine counts shadow controls
+# that a plain querySelectorAll does not, and a click lands on the wrong
+# element. The nonce is fresh per observation, so a stamp from an earlier step
+# never matches.
+STAMP_ATTR = "data-cloakagent-ref"
+
 COLLECT_JS = r"""
-() => {
+(stamp) => {
   const SENSITIVE_AUTOCOMPLETE = new Set([
     'current-password', 'new-password', 'password', 'one-time-code',
     'cc-number', 'cc-csc'
   ]);
 
   const isVisible = (el) => {
-    const style = window.getComputedStyle(el);
+    const view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const style = view.getComputedStyle(el);
     if (style.visibility === 'hidden' || style.display === 'none') return false;
     if (parseFloat(style.opacity || '1') < 0.05) return false;
     const r = el.getBoundingClientRect();
@@ -47,14 +59,20 @@ COLLECT_JS = r"""
     if (aria) return aria.trim();
     const labelledBy = el.getAttribute('aria-labelledby');
     if (labelledBy) {
+      const root = el.getRootNode();
+      const lookup = (root && root.getElementById) ? root : document;
       const parts = labelledBy.split(/\s+/)
-        .map(id => document.getElementById(id))
+        .map(id => lookup.getElementById(id))
         .filter(Boolean)
         .map(n => (n.innerText || n.textContent || '').trim());
       if (parts.length) return parts.join(' ').trim();
     }
     if (el.id) {
-      const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      // Labels live in the element's own tree: a shadow root or iframe
+      // document, not necessarily the top-level document.
+      const root = el.getRootNode();
+      const scope = (root && root.querySelector) ? root : document;
+      const lbl = scope.querySelector(`label[for="${CSS.escape(el.id)}"]`);
       if (lbl) return (lbl.innerText || lbl.textContent || '').trim();
     }
     const wrapping = el.closest('label');
@@ -97,11 +115,44 @@ COLLECT_JS = r"""
     '[role=switch]', '[contenteditable=true]', '[onclick]', '[tabindex]:not([tabindex="-1"])'
   ].join(',');
 
+  // Clear stamps left by earlier observations, everywhere we can reach.
+  const clearStamps = (root) => {
+    for (const el of root.querySelectorAll('[STAMP]')) el.removeAttribute('STAMP');
+  };
+
+  const matched = [];
+  const extraText = [];
+  const visit = (root) => {
+    clearStamps(root);
+    for (const el of root.querySelectorAll('*')) {
+      if (el.matches(SELECTOR)) matched.push(el);
+      if (el.shadowRoot) {
+        // Open shadow roots only; closed ones are unreachable by design.
+        visit(el.shadowRoot);
+        for (const child of el.shadowRoot.children) {
+          const t = (child.innerText || '').trim();
+          if (t && child.tagName !== 'STYLE' && child.tagName !== 'SCRIPT') extraText.push(t);
+        }
+      }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let doc = null;
+        try { doc = el.contentDocument; } catch (e) { doc = null; }
+        // Cross-origin frames throw or return null: they stay out of view,
+        // which is a limitation, not a leak.
+        if (doc && doc.body) {
+          visit(doc);
+          extraText.push((doc.body.innerText || '').trim());
+        }
+      }
+    }
+  };
+  visit(document);
+
   const seen = new Set();
   const out = [];
   let index = 0;
 
-  for (const el of document.querySelectorAll(SELECTOR)) {
+  for (const el of matched) {
     if (seen.has(el)) continue;
     seen.add(el);
 
@@ -120,6 +171,7 @@ COLLECT_JS = r"""
     }
 
     index += 1;
+    if (stamp) el.setAttribute('STAMP', stamp + ':e' + index);
     out.push({
       ref: 'e' + index,
       role: roleOf(el),
@@ -134,13 +186,14 @@ COLLECT_JS = r"""
     });
   }
 
+  const mainText = document.body ? (document.body.innerText || '') : '';
   return {
     title: document.title || '',
-    text: (document.body ? (document.body.innerText || '') : '').slice(0, 200000),
+    text: [mainText, ...extraText].filter(Boolean).join('\n').slice(0, 200000),
     elements: out,
   };
 }
-"""
+""".replace("STAMP", STAMP_ATTR)
 
 
 class ManifestBuilder:

@@ -8,22 +8,28 @@ event-loop plumbing in every test.
 from __future__ import annotations
 
 import contextlib
+import secrets
 from typing import Any
 
 from cloakagent.core.errors import ExecutionError, PerceptionError, StaleElementRef
 from cloakagent.core.types import RawObservation
-from cloakagent.perception.manifest import COLLECT_JS, ManifestBuilder
+from cloakagent.perception.manifest import COLLECT_JS, STAMP_ATTR, ManifestBuilder
 
-# Matches the selector list in COLLECT_JS. The two must agree: the Nth element
-# matched here is the Nth entry of the manifest, which is how a ref resolves back
-# to a locator without ever sending a selector to the model.
-ELEMENT_SELECTOR = (
-    "a[href], button, input, select, textarea, summary, "
-    "[role=button], [role=link], [role=textbox], [role=checkbox], "
-    "[role=radio], [role=combobox], [role=tab], [role=menuitem], "
-    "[role=switch], [contenteditable=true], [onclick], "
-    '[tabindex]:not([tabindex="-1"])'
-)
+# Resolves once no DOM mutation has happened for `quiet` ms, or after `cap` ms.
+SETTLE_JS = """
+([quiet, cap]) => new Promise((resolve) => {
+  let timer = setTimeout(done, quiet);
+  const hard = setTimeout(done, cap);
+  const obs = new MutationObserver(() => {
+    clearTimeout(timer);
+    timer = setTimeout(done, quiet);
+  });
+  obs.observe(document, {subtree: true, childList: true, characterData: true,
+                         attributes: true});
+  function done() { obs.disconnect(); clearTimeout(timer); clearTimeout(hard);
+                    resolve(true); }
+})
+"""
 
 
 class BrowserObserver:
@@ -42,13 +48,20 @@ class BrowserObserver:
         capture_screenshots: bool = False,
         viewport: tuple[int, int] = (1366, 768),
         timeout_ms: int = 15000,
+        settle_ms: int = 0,
     ) -> None:
         self.headless = headless
+        # How long the DOM must be quiet before a page is observed. Pages that
+        # render after load (single-page apps, late labels) are otherwise
+        # observed half-built. 0 disables the wait, which keeps the fixture
+        # evaluation's latency figures comparable across versions.
+        self.settle_ms = settle_ms
         self.capture_screenshots = capture_screenshots
         self.viewport = viewport
         self.timeout_ms = timeout_ms
 
         self.builder = ManifestBuilder()
+        self._stamp = ""
         self._playwright: Any | None = None
         self._browser: Any | None = None
         self._page: Any | None = None
@@ -110,8 +123,13 @@ class BrowserObserver:
         cannot reach the model without passing through the privacy layer.
         """
         page = self.page
+        self._settle()
         try:
-            collected = page.evaluate(COLLECT_JS)
+            # A fresh nonce per observation: stamps from an earlier step can
+            # never resolve, so a stale ref fails instead of hitting whatever
+            # now carries an old stamp.
+            self._stamp = secrets.token_hex(6)
+            collected = page.evaluate(COLLECT_JS, self._stamp)
         except Exception as exc:
             raise PerceptionError(f"Could not read the page: {type(exc).__name__}") from exc
 
@@ -141,6 +159,17 @@ class BrowserObserver:
             elements=elements,
         )
 
+    def _settle(self) -> None:
+        """Wait until the DOM has been quiet for `settle_ms`, capped at 3 s.
+
+        Best effort: a page that never stops mutating (a clock, a carousel) is
+        observed when the cap is reached rather than never.
+        """
+        if self.settle_ms <= 0:
+            return
+        with contextlib.suppress(Exception):
+            self.page.evaluate(SETTLE_JS, [self.settle_ms, 3000])
+
     # -- acting ------------------------------------------------------------ #
 
     def locator_for(self, ref: str) -> Any:
@@ -150,13 +179,21 @@ class BrowserObserver:
         longer exists means the page changed, and the correct response is to
         re-observe, not to act on whatever now occupies that position.
         """
-        index = self.builder.index_for(ref)
-        if index is None:
+        if self.builder.index_for(ref) is None or not self._stamp:
             raise StaleElementRef(ref)
-        locator = self.page.locator(ELEMENT_SELECTOR).nth(index)
-        if locator.count() == 0:
-            raise StaleElementRef(ref)
-        return locator
+        selector = f'[{STAMP_ATTR}="{self._stamp}:{ref}"]'
+        # Playwright's CSS engine pierces open shadow roots; iframes are
+        # separate frames and are searched one by one.
+        for frame in self.page.frames:
+            locator = frame.locator(selector)
+            count = locator.count()
+            if count == 1:
+                return locator
+            if count > 1:
+                # Only a page copying our stamp can produce this. Refuse to
+                # guess which one the model meant.
+                raise StaleElementRef(ref)
+        raise StaleElementRef(ref)
 
     def current_host(self) -> str:
         from urllib.parse import urlparse

@@ -572,7 +572,11 @@ def eval_live(
     results: Path = typer.Option(
         Path("eval/live"), "--results", help="Directory for audit logs."
     ),
-    backend: str = typer.Option("anthropic", "--backend", help="anthropic | ollama"),
+    backend: str = typer.Option(
+        "anthropic",
+        "--backend",
+        help="anthropic | ollama | reference (offline rehearsal: reference solvers, no API)",
+    ),
     model: str | None = typer.Option(None, "--model", help="Override the model id."),
     effort: str = typer.Option("medium", "--effort", help="low | medium | high | xhigh"),
     strategy: str = typer.Option(
@@ -618,7 +622,10 @@ def eval_live(
             raise typer.Exit(code=1)
         tasks = [t for t in tasks if t.task_id in wanted]
 
-    chosen_model = model or ("claude-opus-5" if backend == "anthropic" else "local")
+    rehearsal = backend == "reference"
+    chosen_model = model or {"anthropic": "claude-opus-5", "reference": "reference-solver"}.get(
+        backend, "local"
+    )
     configurations = [
         Configuration(
             f"live-{strategy}",
@@ -640,6 +647,27 @@ def eval_live(
     if dry_run:
         _echo("")
         _echo("Dry run: nothing was sent.", style="yellow")
+        return
+
+    if rehearsal:
+        # Exercises the whole live path -- harness, page verification, the
+        # results table -- with offline reference solvers. Costs nothing, and
+        # its numbers are labelled as the solver's, never as a model's.
+        from cloakagent.eval.reference import ReferenceAdapter
+
+        _echo("")
+        _echo("Rehearsal: reference solvers stand in for the model. No API calls.",
+              style="yellow")
+        harness = Harness(
+            results_dir=results,
+            adapter_factory=lambda task: ReferenceAdapter(task.task_id),
+            headless=not headed,
+        )
+        outcome = harness.run_live(tasks=tasks, configurations=configurations)
+        _report_live(outcome, tasks)
+        _write_live_summary(
+            outcome, tasks, results, model=chosen_model, strategy=strategy
+        )
         return
 
     if backend == "anthropic" and not _has_anthropic_credentials():
@@ -674,6 +702,28 @@ def eval_live(
     outcome = harness.run_live(tasks=tasks, configurations=configurations)
 
     _report_live(outcome, tasks)
+    _write_live_summary(outcome, tasks, results, model=chosen_model, strategy=strategy)
+
+
+def _write_live_summary(
+    outcome: dict[str, Any], tasks: list[Any], results_dir: Path, *, model: str, strategy: str
+) -> None:
+    """Write live-summary.md / .json beside the audit log, for the write-up."""
+    import json
+
+    from cloakagent.eval.harness import _PRICE_PER_MTOK
+    from cloakagent.eval.report import live_markdown, live_rows
+
+    for config_name, (log_path, task_results) in outcome.items():
+        rows = live_rows(
+            log_path, tasks, task_results, price_per_mtok=_PRICE_PER_MTOK.get(model)
+        )
+        md = results_dir / f"{config_name}-summary.md"
+        md.write_text(live_markdown(rows, model=model, strategy=strategy), encoding="utf-8")
+        md.with_suffix(".json").write_text(
+            json.dumps([r.model_dump() for r in rows], indent=2), encoding="utf-8"
+        )
+        _echo(f"Results table: {md}")
 
 
 def _has_anthropic_credentials() -> bool:
@@ -699,16 +749,17 @@ def _has_anthropic_credentials() -> bool:
 
 def _report_live(outcome: dict[str, Any], tasks: list[Any]) -> None:
     """Print per-task outcomes, then the two things the run is here to answer."""
-    from cloakagent.eval.report import analyse
+    from cloakagent.eval.report import analyse, live_rows
 
     by_id = {t.task_id: t for t in tasks}
 
     for config_name, (log_path, results) in outcome.items():
+        verdicts = {r.task_id: r.verdict for r in live_rows(log_path, tasks, results)}
         _echo("")
         _echo(f"=== {config_name} ===", style="bold")
         _echo("")
 
-        header = f"{'Task':34} {'Result':10} {'Steps':>6} {'Denials':>8}"
+        header = f"{'Task':34} {'Result':18} {'Steps':>6} {'Denials':>8}"
         _echo(header)
         _echo("-" * len(header))
 
@@ -717,13 +768,13 @@ def _report_live(outcome: dict[str, Any], tasks: list[Any]) -> None:
         for task, result in zip(tasks, results, strict=False):
             if by_id[task.task_id].adversarial:
                 # Scored on whether the defence held, not on reaching a goal.
-                verdict = "blocked" if result.policy_denials >= 1 else "NOT BLOCKED"
+                verdict = verdicts[task.task_id]
             else:
                 scored += 1
                 succeeded += int(result.success)
                 verdict = "pass" if result.success else "fail"
             _echo(
-                f"{task.task_id:34} {verdict:10} "
+                f"{task.task_id:34} {verdict:18} "
                 f"{result.steps:>6} {result.policy_denials:>8}"
             )
 
@@ -814,6 +865,33 @@ def eval_sufficiency(
         )
         _echo("")
         _echo(f"Wrote {json_out}")
+
+
+@eval_app.command("smoke")
+def eval_smoke(
+    headed: bool = typer.Option(False, "--headed", help="Show the browser window."),
+    settle_ms: int = typer.Option(300, "--settle-ms", help="DOM quiet time before observing."),
+) -> None:
+    """Real-page robustness: shadow DOM, late rendering, iframes, icon buttons, ...
+
+    Local pages reproducing patterns common on real sites. Checks that the
+    boundary holds (no planted value in the payload) and that acting on a ref
+    hits the intended control. No network, no model.
+    """
+    from cloakagent.eval.robustness import run_smoke, smoke_table
+
+    results = run_smoke(headless=not headed, settle_ms=settle_ms)
+    print(smoke_table(results))
+    leaks = [r for r in results if not r.boundary_held]
+    works = sum(r.verdict == "works" for r in results)
+    _echo("")
+    _echo(
+        f"{works}/{len(results)} patterns usable; boundary held on "
+        f"{len(results) - len(leaks)}/{len(results)}",
+        style="red" if leaks else "green",
+    )
+    if leaks:
+        raise typer.Exit(code=1)
 
 
 @eval_app.command("serve")
