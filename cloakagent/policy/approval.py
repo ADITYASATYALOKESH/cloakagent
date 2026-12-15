@@ -9,7 +9,12 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-from cloakagent.core.types import ActionProposal, PolicyDecision, SensitiveCategory
+from cloakagent.core.types import (
+    ActionProposal,
+    PolicyDecision,
+    RiskTier,
+    SensitiveCategory,
+)
 from cloakagent.privacy.vault import Vault
 
 
@@ -89,21 +94,44 @@ class ConsoleApproval:
 
     name = "console"
 
-    def __init__(self, vault: Vault | None = None) -> None:
+    def __init__(self, vault: Vault | None = None, *, offer_remember: bool = True) -> None:
         self.vault = vault
         self.calls = 0
+        self.offer_remember = offer_remember
+        self.last_scope = "once"
+        """`once`, `session` or `day`: how widely the last approval applies.
+
+        Read by `RememberingApproval`, which turns a wider answer into a grant.
+        """
 
     def request(
         self, proposal: ActionProposal, decision: PolicyDecision, origin: str
     ) -> bool:
         self.calls += 1
+        self.last_scope = "once"
         self._render(proposal, decision, origin)
+        # Destructive actions are asked about every time; never offer to
+        # remember them.
+        rememberable = self.offer_remember and decision.tier in (
+            RiskTier.WRITE, RiskTier.SENSITIVE, RiskTier.EGRESS
+        )
+        question = (
+            "    Allow? [y] once  [s] this session  [d] 24h on this origin  [N] no: "
+            if rememberable
+            else "    Allow this action? [y/N] "
+        )
         try:
-            answer = input("    Allow this action? [y/N] ").strip().lower()
+            answer = input(question).strip().lower()
         except (EOFError, KeyboardInterrupt):
             # A non-interactive stream or an interrupt is not consent.
             print("    No response -- declining.")
             return False
+        if rememberable and answer in {"s", "session"}:
+            self.last_scope = "session"
+            return True
+        if rememberable and answer in {"d", "day"}:
+            self.last_scope = "day"
+            return True
         return answer in {"y", "yes"}
 
     def _render(

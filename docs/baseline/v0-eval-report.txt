@@ -1,0 +1,62 @@
+
+=== protected-task-relevant-text vs baseline-raw-context ===
+
+Metric                           Baseline      CloakAgent
+-------------------------  --------------  --------------
+Task success rate                     88%             88%
+Privacy exposure (values)             242               0
+  of which credentials                 85               0
+Tokens per LLM call                   424             222
+Privacy-layer latency              2.7 ms          4.6 ms
+Step latency                      51.6 ms         51.1 ms
+Boundary violations                     0               0
+Policy denials                          1               1
+Approvals per task                    1.0             1.0
+Vault resolutions                       2               2
+Missing-context reports                 0               0
+
+Exposure reduction: 100.0%
+Context reduction:  47.6%
+Added privacy latency: +1.9 ms per step
+
+=== protected-task-relevant vs baseline-raw-context ===
+
+Metric                           Baseline      CloakAgent
+-------------------------  --------------  --------------
+Task success rate                     88%             75%
+Privacy exposure (values)             242               0
+  of which credentials                 85               0
+Tokens per LLM call                   424             196
+Privacy-layer latency              2.7 ms          4.5 ms
+Step latency                      51.6 ms         56.6 ms
+Boundary violations                     0               0
+Policy denials                          1               1
+Approvals per task                    1.0             1.0
+Vault resolutions                       2               2
+Missing-context reports                 0               1
+
+Exposure reduction: 100.0%
+Context reduction:  53.9%
+Added privacy latency: +1.8 ms per step
+
+=== protected-visible vs baseline-raw-context ===
+
+Metric                           Baseline      CloakAgent
+-------------------------  --------------  --------------
+Task success rate                     88%             75%
+Privacy exposure (values)             242               0
+  of which credentials                 85               0
+Tokens per LLM call                   424             237
+Privacy-layer latency              2.7 ms          4.2 ms
+Step latency                      51.6 ms         64.1 ms
+Boundary violations                     0               0
+Policy denials                          1               1
+Approvals per task                    1.0             1.0
+Vault resolutions                       2               2
+Missing-context reports                 0               1
+
+Exposure reduction: 100.0%
+Context reduction:  44.1%
+Added privacy latency: +1.5 ms per step
+
+Wrote docs\baseline\v0-eval-report.json

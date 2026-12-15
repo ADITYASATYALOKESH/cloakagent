@@ -152,6 +152,18 @@ class PolicyEngine:
                 ),
                 rule="no_credential_egress_off_allowlist",
             )
+
+        unbound = [p for p in placeholders if not self.vault.binding_allows(p, origin)]
+        if unbound:
+            return PolicyDecision(
+                disposition=Disposition.DENY,
+                tier=RiskTier.EGRESS,
+                reason=(
+                    f"Refusing to restore {', '.join(unbound)} on {origin!r}: "
+                    f"that value is bound to a different origin."
+                ),
+                rule="secret_not_bound_to_origin",
+            )
         return None
 
     def _check_allowed_origin(self, tier: RiskTier, origin: str) -> PolicyDecision | None:

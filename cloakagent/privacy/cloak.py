@@ -234,3 +234,17 @@ class Cloaker:
             for cat, val in values.items()
             if val
         }
+
+    def seed_bound(
+        self, secrets: list[tuple[SensitiveCategory, str, list[str]]]
+    ) -> list[str]:
+        """Seed values that are each bound to the origins they belong to.
+
+        Used for secrets loaded from the persistent store. Returns the
+        placeholders in input order, which is all a caller may show.
+        """
+        return [
+            self.vault.store(value, category, seeded=True, bind_origins=origins)
+            for category, value, origins in secrets
+            if value
+        ]

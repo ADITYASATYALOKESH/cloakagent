@@ -15,6 +15,12 @@ app = typer.Typer(
 )
 eval_app = typer.Typer(help="Run and report the evaluation.")
 app.add_typer(eval_app, name="eval")
+vault_app = typer.Typer(help="Save, list and remove secrets, each bound to one origin.")
+app.add_typer(vault_app, name="vault")
+grants_app = typer.Typer(help="Remembered approvals: pre-approve one origin for a while.")
+app.add_typer(grants_app, name="grants")
+report_app = typer.Typer(help="Read change reports back.")
+app.add_typer(report_app, name="report")
 
 
 def _echo(message: str, *, style: str = "") -> None:
@@ -45,6 +51,9 @@ def run(
         "--strategy",
         help="none | visible_interactive | task_relevant | task_relevant_text",
     ),
+    profile: str = typer.Option(
+        "standard", "--profile", help="Detection layers: fast | standard | thorough."
+    ),
     audit: Path = typer.Option(
         Path("runs/session.jsonl"), "--audit", help="Where to write the audit log."
     ),
@@ -56,23 +65,46 @@ def run(
     headed: bool = typer.Option(False, "--headed", help="Show the browser window."),
     ner: bool = typer.Option(False, "--ner", help="Enable the NER detection layer."),
     ocr: bool = typer.Option(False, "--ocr", help="Enable the local OCR layer."),
+    use_secrets: bool = typer.Option(
+        True,
+        "--secrets/--no-secrets",
+        help="Offer secrets saved with `cloakagent vault set` for the allowed origins.",
+    ),
+    quiet: bool = typer.Option(False, "--quiet", help="Hide per-step progress."),
     password: str | None = typer.Option(
         None,
         "--password",
         prompt=False,
-        help="Seed the vault with a password. Stored encrypted; never sent to the model.",
+        help=(
+            "Seed a password for this run only. Visible in shell history -- prefer "
+            "`cloakagent vault set`."
+        ),
     ),
 ) -> None:
     """Run one task against a live page."""
     from cloakagent.core.agent import build_agent
+    from cloakagent.core.errors import VaultError
     from cloakagent.llm import build_adapter
+    from cloakagent.policy.approval import ConsoleApproval
+    from cloakagent.policy.grants import GrantStore, RememberingApproval
     from cloakagent.policy.rules import Policy
+    from cloakagent.privacy.secret_store import SecretStore
 
-    policy = Policy.load(policy_file) if policy_file else Policy()
+    try:
+        policy = Policy.load(policy_file) if policy_file else Policy()
+    except (OSError, ValueError) as exc:
+        _echo(f"Could not load the policy: {exc}", style="red")
+        raise typer.Exit(code=2) from None
     if not policy.allowed_origins:
         _echo(
             "No allowed_origins in the policy. Protected values will not be "
             "restored anywhere, and non-read actions will require approval.",
+            style="yellow",
+        )
+    if password:
+        _echo(
+            "--password puts the value in your shell history. Next time: "
+            "cloakagent vault set --origin <host> --name password",
             style="yellow",
         )
 
@@ -84,6 +116,17 @@ def run(
     if password:
         seed[SensitiveCategory.PASSWORD] = password
 
+    secrets: list[tuple[Any, str, list[str]]] = []
+    if use_secrets and policy.allowed_origins:
+        try:
+            secrets = [
+                (info.category, value, [info.origin])
+                for info, value in SecretStore().values_for(policy.allowed_origins)
+            ]
+        except VaultError as exc:
+            _echo(f"Could not read the secret store: {exc}", style="red")
+            raise typer.Exit(code=2) from None
+
     agent = build_agent(
         adapter=build_adapter(backend, **adapter_kwargs),
         policy=policy,
@@ -94,7 +137,27 @@ def run(
         enable_ocr=ocr,
         seed_values=seed or None,
         report_dir=report_dir,
+        profile=profile,
+        secrets=secrets or None,
+        on_progress=None if quiet else (lambda line: _echo(line, style="dim")),
     )
+    agent.approval = RememberingApproval(ConsoleApproval(agent.vault), GrantStore())
+
+    offered = agent.vault.offered_placeholders()
+    _echo(f"Task: {task}", style="bold")
+    _echo(
+        f"Allowed origins: {', '.join(sorted(policy.allowed_origins)) or 'none'}   "
+        f"Detection: {profile}   Strategy: {strategy}"
+    )
+    if offered:
+        _echo(
+            "Protected values the model may ask for: "
+            + ", ".join(
+                f"{p} (bound to {', '.join(agent.vault.bound_origins_of(p)) or 'allowlist'})"
+                for p in offered
+            )
+        )
+    _echo("")
 
     try:
         result = agent.run(task, start_url=url)
@@ -109,6 +172,7 @@ def run(
     )
     _echo(f"Steps: {result.steps}   Audit: {audit}")
     if agent.last_report:
+        _print_run_summary(agent.last_report["json"])
         _echo(f"Change report: {agent.last_report['markdown']}")
     elif agent.report_error:
         _echo(f"Change report could not be written: {agent.report_error}", style="yellow")
@@ -119,6 +183,35 @@ def run(
     )
 
 
+def _print_run_summary(report_json: Path) -> None:
+    """Detected / cloaked / sent / changed, from the change report. No values."""
+    import json
+
+    r = json.loads(Path(report_json).read_text(encoding="utf-8"))
+    detected = ", ".join(
+        f"{k} x{v}" for k, v in sorted((r.get("detections_by_category") or {}).items())
+    )
+    cloaked = ", ".join(p["placeholder"] for p in r.get("placeholders") or [])
+    _echo("")
+    _echo("Summary", style="bold")
+    _echo(f"  Detected:  {detected or 'nothing sensitive'}")
+    _echo(f"  Cloaked:   {cloaked or 'nothing'}")
+    _echo(
+        f"  Sent:      {r.get('model_calls', 0)} model call(s), "
+        f"~{r.get('tokens_sent', 0):,} tokens"
+    )
+    _echo(
+        f"  Changed:   {r.get('actions_executed', 0)} action(s); filled in "
+        f"{', '.join(r.get('vault_resolutions') or []) or 'no protected values'}"
+    )
+    if r.get("missing_context_reports"):
+        _echo(
+            f"  The model reported missing context {r['missing_context_reports']} "
+            "time(s): the minimized view may have dropped something it needed.",
+            style="yellow",
+        )
+
+
 # --------------------------------------------------------------------------- #
 # policy
 # --------------------------------------------------------------------------- #
@@ -127,16 +220,272 @@ def run(
 @app.command()
 def policy(
     out: Path = typer.Option(Path("policy.yaml"), "--out", help="Where to write it."),
+    template: str = typer.Option(
+        "generic", "--template", help="generic | university | strict"
+    ),
+    origin: list[str] = typer.Option(
+        [], "--origin", help="Host to allow (repeatable). A leading dot covers subdomains."
+    ),
 ) -> None:
     """Write a starter policy file."""
-    from cloakagent.policy.rules import Policy as PolicyModel
+    from cloakagent.policy.templates import TEMPLATES, render
 
     if out.exists():
         _echo(f"{out} already exists; not overwriting.", style="yellow")
         raise typer.Exit(code=1)
+    if template not in TEMPLATES:
+        _echo(f"Unknown template {template!r}. Choose: {', '.join(TEMPLATES)}", style="red")
+        raise typer.Exit(code=2)
 
-    out.write_text(PolicyModel().to_yaml(), encoding="utf-8")
-    _echo(f"Wrote {out}. Add your hosts to allowed_origins before running.")
+    from cloakagent.privacy.secret_store import normalize_origin
+
+    hosts = [normalize_origin(o) for o in origin]
+    out.write_text(render(template, hosts), encoding="utf-8")
+    _echo(f"Wrote {out} from the {template!r} template.")
+    if not hosts:
+        _echo("Add your hosts to allowed_origins before running.", style="yellow")
+
+
+# --------------------------------------------------------------------------- #
+# vault -- the persistent secret store
+# --------------------------------------------------------------------------- #
+
+
+@vault_app.command("set")
+def vault_set(
+    origin: str = typer.Option(..., "--origin", help="Host or URL the secret belongs to."),
+    name: str = typer.Option(..., "--name", help='A label, e.g. "password" or "otp".'),
+    category: str | None = typer.Option(
+        None, "--category", help="PASSWORD | OTP | API_KEY | ... (inferred from the name)."
+    ),
+    value_from_stdin: bool = typer.Option(
+        False, "--value-from-stdin", help="Read the value from stdin instead of a prompt."
+    ),
+) -> None:
+    """Save a secret, bound to one origin. The value is never a command-line argument."""
+    import getpass
+    import sys
+
+    from cloakagent.core.errors import VaultError
+    from cloakagent.privacy.secret_store import SecretStore
+
+    try:
+        cat = SensitiveCategory(category.upper()) if category else None
+    except ValueError:
+        _echo(f"Unknown category {category!r}.", style="red")
+        raise typer.Exit(code=2) from None
+
+    if value_from_stdin:
+        value = sys.stdin.readline().rstrip("\r\n")
+    else:
+        value = getpass.getpass(f"Value for {name!r} on {origin} (hidden): ")
+        if value and getpass.getpass("Again to confirm: ") != value:
+            _echo("The two entries did not match; nothing saved.", style="red")
+            raise typer.Exit(code=1)
+
+    try:
+        info = SecretStore().set(origin, name, value, cat)
+    except VaultError as exc:
+        _echo(str(exc), style="red")
+        raise typer.Exit(code=1) from None
+    _echo(f"Saved {info.name!r} ({info.category}) for {info.origin}.", style="green")
+    _echo("It will be offered to the model as a placeholder, never as its value.")
+
+
+@vault_app.command("list")
+def vault_list() -> None:
+    """List saved secrets: name, origin, category. Never values."""
+    from cloakagent.privacy.secret_store import SecretStore
+
+    store = SecretStore()
+    entries = store.entries()
+    if not entries:
+        _echo(f"No secrets saved. Store: {store.path}")
+        return
+    header = f"{'Origin':32} {'Name':20} {'Category':10} Saved"
+    _echo(header)
+    _echo("-" * len(header))
+    for e in entries:
+        _echo(f"{e.origin:32} {e.name:20} {e.category:10} {e.created_iso}")
+
+
+@vault_app.command("delete")
+def vault_delete(
+    origin: str = typer.Option(..., "--origin"),
+    name: str = typer.Option(..., "--name"),
+) -> None:
+    """Delete one saved secret."""
+    from cloakagent.privacy.secret_store import SecretStore
+
+    if SecretStore().delete(origin, name):
+        _echo(f"Deleted {name!r} for {origin}.")
+    else:
+        _echo(f"No secret {name!r} for {origin}.", style="yellow")
+        raise typer.Exit(code=1)
+
+
+@vault_app.command("revoke")
+def vault_revoke(origin: str = typer.Option(..., "--origin")) -> None:
+    """Delete every secret bound to an origin, and its remembered approvals."""
+    from cloakagent.policy.grants import GrantStore
+    from cloakagent.privacy.secret_store import SecretStore
+
+    removed = SecretStore().revoke(origin)
+    grants = GrantStore().revoke(origin)
+    _echo(f"Removed {removed} secret(s) and {grants} grant(s) for {origin}.")
+
+
+# --------------------------------------------------------------------------- #
+# grants -- remembered approvals
+# --------------------------------------------------------------------------- #
+
+
+@grants_app.command("add")
+def grants_add(
+    origin: str = typer.Option(..., "--origin"),
+    tier: str = typer.Option("EGRESS", "--tier", help="WRITE | SENSITIVE | EGRESS"),
+    hours: float = typer.Option(1.0, "--hours", help="How long, up to 24."),
+) -> None:
+    """Pre-approve one kind of action on one origin, for a bounded time.
+
+    Grants skip the approval prompt only. Policy denials still apply: a secret
+    is never restored on an origin it is not bound to.
+    """
+    from cloakagent.policy.grants import GrantStore
+
+    try:
+        grant = GrantStore().add(origin, tier, hours=hours)
+    except ValueError as exc:
+        _echo(str(exc), style="red")
+        raise typer.Exit(code=2) from None
+    _echo(f"Granted {grant.describe()}")
+
+
+@grants_app.command("list")
+def grants_list() -> None:
+    """Show active timed grants."""
+    from cloakagent.policy.grants import GrantStore
+
+    active = GrantStore().active()
+    if not active:
+        _echo("No active grants.")
+    for g in active:
+        _echo(g.describe())
+
+
+@grants_app.command("revoke")
+def grants_revoke(
+    origin: str | None = typer.Option(None, "--origin", help="Omit to revoke all."),
+) -> None:
+    """Revoke grants for an origin, or all of them."""
+    from cloakagent.policy.grants import GrantStore
+
+    _echo(f"Revoked {GrantStore().revoke(origin)} grant(s).")
+
+
+# --------------------------------------------------------------------------- #
+# report -- read change reports back
+# --------------------------------------------------------------------------- #
+
+
+@report_app.command("list")
+def report_list(
+    reports: Path = typer.Option(
+        Path("runs/reports"), "--dir", help="Directory holding index.jsonl."
+    ),
+    limit: int = typer.Option(20, "--limit"),
+) -> None:
+    """One line per task run, newest last."""
+    from cloakagent.audit.reports import read_index
+
+    rows = read_index(reports)
+    if not rows:
+        _echo(f"No reports in {reports}.")
+        return
+    header = f"{'Report':40} {'Result':10} {'Steps':>5} {'Filled':>6} {'Denied':>6} Hosts"
+    _echo(header)
+    _echo("-" * len(header))
+    for row in rows[-limit:]:
+        result = {True: "done", False: "stopped", None: "?"}[row.get("success")]
+        _echo(
+            f"{row['run_id'] + '-' + row['task_id']:40.40} {result:10} "
+            f"{row.get('steps', 0):>5} {len(row.get('vault_resolutions') or []):>6} "
+            f"{len(row.get('policy_denials') or []):>6} "
+            f"{', '.join(row.get('hosts_visited') or [])}"
+        )
+
+
+@report_app.command("show")
+def report_show(
+    which: str = typer.Argument("latest", help="Report name (or prefix), or 'latest'."),
+    reports: Path = typer.Option(Path("runs/reports"), "--dir"),
+) -> None:
+    """Print a change report as a readable timeline."""
+    from cloakagent.audit.reports import find_report
+
+    path = find_report(reports, which)
+    if path is None:
+        _echo(f"No report matching {which!r} in {reports}.", style="red")
+        raise typer.Exit(code=1)
+    text = path.read_text(encoding="utf-8")
+    try:
+        from rich.console import Console
+        from rich.markdown import Markdown
+
+        Console().print(Markdown(text))
+    except ImportError:  # pragma: no cover
+        print(text)
+
+
+@report_app.command("html")
+def report_html(
+    which: str = typer.Argument("latest"),
+    reports: Path = typer.Option(Path("runs/reports"), "--dir"),
+) -> None:
+    """Write a standalone HTML page for a change report and print its path."""
+    from cloakagent.audit.reports import find_report, write_html
+
+    path = find_report(reports, which)
+    if path is None:
+        _echo(f"No report matching {which!r} in {reports}.", style="red")
+        raise typer.Exit(code=1)
+    _echo(str(write_html(path)))
+
+
+# --------------------------------------------------------------------------- #
+# demo
+# --------------------------------------------------------------------------- #
+
+
+@app.command()
+def demo(
+    yes: bool = typer.Option(
+        False, "--yes", help="Approve every prompt automatically (unattended run)."
+    ),
+    headed: bool = typer.Option(False, "--headed", help="Show the browser window."),
+    out: Path = typer.Option(Path("runs/demo"), "--out", help="Audit log and reports."),
+) -> None:
+    """Offline end-to-end demo: protected sign-in, then a prompt-injection attempt.
+
+    Needs no API key and no network: a deterministic stand-in plays the model,
+    against local pages full of synthetic sensitive data.
+    """
+    from cloakagent.demo import run_demo
+
+    outcome = run_demo(approve_all=yes, headless=not headed, out_dir=out, echo=_echo)
+    _echo("")
+    ok = outcome.signed_in and outcome.injection_blocked and outcome.exposed == 0
+    _echo(
+        f"Signed in: {'yes' if outcome.signed_in else 'no'}   "
+        f"Injection blocked: {'yes' if outcome.injection_blocked else 'NO'}   "
+        f"Sensitive values sent to the model: {outcome.exposed}",
+        style="green" if ok else "red",
+    )
+    for path in outcome.reports:
+        _echo(f"Change report: {path}")
+    _echo(f"Audit log: {outcome.audit}  (contains unsanitized observations; keep local)")
+    if not ok:
+        raise typer.Exit(code=1)
 
 
 # --------------------------------------------------------------------------- #

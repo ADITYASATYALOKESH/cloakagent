@@ -10,6 +10,7 @@ ends the step without acting; none of them is retried with a weaker guarantee.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,10 +29,13 @@ from cloakagent.core.errors import (
     StepBudgetExhausted,
 )
 from cloakagent.core.types import (
+    ActionProposal,
     ActionType,
     BoundaryMode,
     Disposition,
     MinimizationStrategy,
+    PolicyDecision,
+    SanitizedContext,
 )
 from cloakagent.execute.executor import ActionExecutor
 from cloakagent.llm.base import LLMAdapter
@@ -93,6 +97,7 @@ class AgentCore:
         upload_paths: dict[str, str] | None = None,
         report_dir: Path | str | None = None,
         write_reports: bool = True,
+        on_progress: Callable[[str], None] | None = None,
     ) -> None:
         self.observer = observer
         self.pipeline = pipeline
@@ -108,6 +113,9 @@ class AgentCore:
         self.engine = PolicyEngine(policy, vault)
         self.approval = approval or ConsoleApproval(vault)
         self.executor = ActionExecutor(observer, vault, upload_paths=upload_paths)
+
+        self.on_progress = on_progress
+        self.last_decision: PolicyDecision | None = None
 
         self.history: list[str] = []
         self.notes: list[str] = []
@@ -179,7 +187,40 @@ class AgentCore:
 
     def _step(self, task: str, step: int) -> TaskResult | None:
         """Run one step. Returns a result only when the task has ended."""
+        perceived = self.perceive(task, step)
+        if isinstance(perceived, TaskResult):
+            return perceived
+        context = perceived
 
+        # 6. Reason.
+        try:
+            with self.audit.timed(Stage.LLM_RESPONSE, step) as rec:
+                result = self.adapter.propose(context)
+                rec.update(result.audit_view())
+        except LLMError as exc:
+            self.audit.record(Stage.ERROR, step, {"error": str(exc), "stage": "llm"})
+            self._progress(f"  model    error: {type(exc).__name__}")
+            return self._result(task, False, step, f"Reasoning failed: {exc}")
+
+        if result.refused:
+            self._progress("  model    declined the request")
+            return self._result(task, False, step, "The model declined the request.")
+
+        self._progress(
+            f"  model    proposes: {result.proposal.describe()}"
+            + ("  (reports missing context)" if getattr(result.proposal, "missing_context", False)
+               else "")
+        )
+        return self.act(task, step, result.proposal, context)
+
+    def perceive(self, task: str, step: int) -> SanitizedContext | TaskResult:
+        """Stages 1-5: observe, detect, cloak, minimize, cross the boundary.
+
+        Returns the sanitized context that crossed, or a terminal result when
+        the boundary blocked it. Public so an external agent (see
+        `cloakagent.integrations.mcp_server`) can drive the same pipeline one
+        half-step at a time.
+        """
         # 1. Observe -- stays entirely on-device.
         with self.audit.timed(Stage.OBSERVE, step) as rec:
             observation = self.observer.observe()
@@ -187,6 +228,10 @@ class AgentCore:
             rec["elements"] = len(observation.elements)
             rec["dom_chars"] = len(observation.dom_text)
             rec["screenshot"] = observation.screenshot is not None
+        self._progress(
+            f"step {step}: observed {len(observation.elements)} elements on "
+            f"{observation.host or '(no host)'}"
+        )
 
         # 2. Detect.
         with self.audit.timed(Stage.DETECT, step) as rec:
@@ -196,6 +241,12 @@ class AgentCore:
                 ocr_detections = self.ocr.scan_image(observation.screenshot)
             rec.update(scan.audit_view())
             rec["ocr_detections"] = len(ocr_detections)
+        by_cat = rec.get("by_category") or {}
+        if by_cat:
+            summary = ", ".join(f"{k}x{v}" for k, v in sorted(by_cat.items()))
+            self._progress(f"  detect   {sum(by_cat.values())} sensitive ({summary})")
+        else:
+            self._progress("  detect   nothing sensitive")
 
         # 3. Cloak -- unless this is the raw-context baseline.
         #
@@ -227,8 +278,8 @@ class AgentCore:
 
         self.notes.clear()
 
-        # 5. Cross the boundary, then reason. A violation ends the step with
-        #    nothing transmitted.
+        # 5. Cross the boundary. A violation ends the step with nothing
+        #    transmitted.
         try:
             with self.audit.timed(Stage.EGRESS, step) as rec:
                 payload = self.boundary.send(context)
@@ -243,24 +294,33 @@ class AgentCore:
                 step,
                 {"categories": exc.categories, "stage": exc.stage},
             )
+            self._progress(
+                f"  boundary BLOCKED: payload still held {', '.join(exc.categories)}"
+                " -- nothing sent"
+            )
             return self._result(
                 task, False, step,
                 "Egress blocked: the sanitized context still contained sensitive data.",
             )
+        self._progress(
+            f"  cloak    {manifest.detections_applied} replaced; sent "
+            f"{len(context.elements)}/{len(manifest.elements)} elements, "
+            f"~{max(1, len(payload) // 4)} tokens"
+        )
+        return context
 
-        # 6. Reason.
-        try:
-            with self.audit.timed(Stage.LLM_RESPONSE, step) as rec:
-                result = self.adapter.propose(context)
-                rec.update(result.audit_view())
-        except LLMError as exc:
-            self.audit.record(Stage.ERROR, step, {"error": str(exc), "stage": "llm"})
-            return self._result(task, False, step, f"Reasoning failed: {exc}")
+    def act(
+        self,
+        task: str,
+        step: int,
+        proposal: ActionProposal,
+        context: SanitizedContext,
+    ) -> TaskResult | None:
+        """Stages 7-10: validate, approve, resolve, execute one proposal.
 
-        proposal = result.proposal
-        if result.refused:
-            return self._result(task, False, step, "The model declined the request.")
-
+        Returns a result only when the task has ended (done, abort). A denied
+        or declined action returns None with feedback queued in `notes`.
+        """
         # 7. Validate.
         with self.audit.timed(Stage.POLICY, step) as rec:
             decision = self.engine.evaluate(proposal, context)
@@ -274,6 +334,11 @@ class AgentCore:
                     "reason": decision.reason,
                 }
             )
+        self._progress(
+            f"  policy   {decision.tier} -> {decision.disposition}"
+            + (f" ({decision.rule})" if decision.rule else "")
+        )
+        self.last_decision = decision
 
         if decision.disposition is Disposition.DENY:
             self.history.append(f"{proposal.describe()} -> DENIED ({decision.rule})")
@@ -289,6 +354,7 @@ class AgentCore:
             origin = self.observer.current_host()
             self.approvals_requested += 1
             granted = self.approval.request(proposal, decision, origin)
+            source = getattr(self.approval, "last_source", "prompt")
             self.audit.record(
                 Stage.APPROVAL,
                 step,
@@ -296,8 +362,14 @@ class AgentCore:
                     "granted": granted,
                     "tier": str(decision.tier),
                     "handler": getattr(self.approval, "name", type(self.approval).__name__),
+                    "source": source,
+                    "origin": origin,
                     "action": proposal.describe(),
                 },
+            )
+            self._progress(
+                f"  approval {'granted' if granted else 'declined'}"
+                + (" (remembered grant)" if granted and source == "grant" else "")
             )
             if not granted:
                 self.history.append(f"{proposal.describe()} -> declined by user")
@@ -328,6 +400,14 @@ class AgentCore:
                     "origin": self.observer.current_host(),
                 },
             )
+        self._progress(
+            f"  execute  {'ok' if outcome.ok else 'failed'}"
+            + (
+                f"; restored {', '.join(outcome.resolved_placeholders)} locally"
+                if outcome.resolved_placeholders
+                else ""
+            )
+        )
 
         self.engine.record_action(self.observer.current_host())
         self.history.append(
@@ -339,6 +419,12 @@ class AgentCore:
             )
 
         return None
+
+    def _progress(self, line: str) -> None:
+        """Report progress to the caller. Lines carry no sensitive values:
+        counts, categories, hosts, element refs and placeholders only."""
+        if self.on_progress is not None:
+            self.on_progress(line)
 
     # -- helpers ----------------------------------------------------------- #
 
@@ -383,6 +469,19 @@ class AgentCore:
 # Assembly
 # --------------------------------------------------------------------------- #
 
+# Which detection layers each profile runs. Structural always runs: it is what
+# keeps credential field values out of the process, so no profile may drop it.
+DETECTION_PROFILES: dict[str, tuple[str, ...]] = {
+    # Checksum-validated patterns only. Highest precision, lowest latency;
+    # misses generated secrets with no known prefix.
+    "fast": ("structural", "patterns"),
+    # The default, and what the headline numbers use.
+    "standard": ("structural", "patterns", "entropy"),
+    # Everything available. NER and OCR are skipped silently if their
+    # dependencies are missing; the audit log records what actually ran.
+    "thorough": ("structural", "patterns", "entropy", "ner", "ocr"),
+}
+
 
 def build_agent(
     *,
@@ -401,18 +500,37 @@ def build_agent(
     upload_paths: dict[str, str] | None = None,
     top_k: int = 25,
     report_dir: Path | str | None = None,
+    profile: str = "standard",
+    secrets: list[tuple[Any, str, list[str]]] | None = None,
+    on_progress: Callable[[str], None] | None = None,
 ) -> AgentCore:
     """Assemble a full agent.
 
-    `enable_ner` and `enable_ocr` default off: both carry heavy optional
-    dependencies, and the structural and pattern layers are useful without them.
-    Turning them on is a decision the audit log records.
+    `profile` picks the detection layers (see `DETECTION_PROFILES`).
+    `enable_ner` and `enable_ocr` add a layer on top of any profile. Both are
+    off in the default profile: they carry heavy optional dependencies, and the
+    structural and pattern layers are useful without them. Turning them on is a
+    decision the audit log records.
+
+    `secrets` are values from the persistent store, each with the origins it is
+    bound to; they are seeded so the vault refuses them anywhere else.
     """
     from cloakagent.privacy.detectors.entropy import EntropyDetector
     from cloakagent.privacy.detectors.patterns import PatternDetector
     from cloakagent.privacy.detectors.structural import StructuralDetector
 
-    text_detectors: list[Any] = [PatternDetector(), EntropyDetector()]
+    if profile not in DETECTION_PROFILES:
+        raise ValueError(
+            f"Unknown detection profile {profile!r}; use one of "
+            f"{', '.join(DETECTION_PROFILES)}."
+        )
+    layers = DETECTION_PROFILES[profile]
+    enable_ner = enable_ner or "ner" in layers
+    enable_ocr = enable_ocr or "ocr" in layers
+
+    text_detectors: list[Any] = [PatternDetector()]
+    if "entropy" in layers:
+        text_detectors.append(EntropyDetector())
     if enable_ner:
         from cloakagent.privacy.detectors.ner import NerDetector
 
@@ -433,6 +551,8 @@ def build_agent(
     vault = Vault(allowed_origins=set(policy.allowed_origins))
     if seed_values:
         Cloaker(vault).seed(seed_values)
+    if secrets:
+        Cloaker(vault).seed_bound(secrets)
 
     observer = BrowserObserver(
         headless=headless, capture_screenshots=ocr is not None
@@ -454,4 +574,5 @@ def build_agent(
         ocr=ocr,
         upload_paths=upload_paths,
         report_dir=report_dir,
+        on_progress=on_progress,
     )

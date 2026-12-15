@@ -342,7 +342,11 @@ def build_change_report(events: list[AuditEvent]) -> ChangeReport:
                 report.policy_denials.append(str(s.rule))
         elif e.stage is Stage.APPROVAL:
             granted = bool(d.get("granted"))
-            at(e.step).approval = "granted" if granted else "declined"
+            at(e.step).approval = (
+                ("granted (remembered)" if d.get("source") == "grant" else "granted")
+                if granted
+                else "declined"
+            )
             report.approvals["granted" if granted else "declined"] += 1
         elif e.stage is Stage.EXECUTE:
             if "ok" not in d:
