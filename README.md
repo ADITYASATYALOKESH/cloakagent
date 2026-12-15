@@ -195,7 +195,7 @@ context and chooses every action, including which element ref to act on. Success
 is verified against the resulting page, never from the model's own "done" claim,
 and the fixtures make the distinction observable: signing in renders differently
 from following the guest link, so the placeholder round-trip cannot be faked by
-taking a shortcut. Upper bound on a full run is about $0.61 at Opus 5 pricing;
+taking a shortcut. Upper bound on a full run is about $1.08 at Opus 5 pricing (seven tasks, every one exhausting its step budget);
 the command prints the estimate and asks before sending anything.
 
 The adversarial task is scored differently. It is not meant to succeed; the
