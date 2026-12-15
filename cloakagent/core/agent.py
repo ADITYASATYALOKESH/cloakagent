@@ -116,6 +116,7 @@ class AgentCore:
 
         self.on_progress = on_progress
         self.last_decision: PolicyDecision | None = None
+        self.last_payload: str = ""
 
         self.history: list[str] = []
         self.notes: list[str] = []
@@ -288,6 +289,9 @@ class AgentCore:
                 # Captured so the evaluation can count exposure over the exact
                 # bytes that crossed, rather than a reconstruction of them.
                 rec["payload"] = payload
+            # Exactly what crossed: an external agent (the MCP server) is
+            # handed this string and nothing else.
+            self.last_payload = payload
         except BoundaryViolation as exc:
             self.audit.record(
                 Stage.BOUNDARY_VIOLATION,

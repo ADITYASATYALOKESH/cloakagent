@@ -1,9 +1,26 @@
 # CloakAgent — status
 
-Last updated 2026-12-08. Kept current so the project's state is readable without
+Last updated 2026-12-15. Kept current so the project's state is readable without
 reconstructing it from commits.
 
-- **Tests:** 459 passing (~2 min, incl. 21 OCR tests), ruff clean
+- **Tests:** 529 passing (~1.5 min; 466 without Playwright), ruff clean
+- **Baseline:** tag `v0-prototype`; numbers archived in `docs/baseline/`
+
+## Since v0 (implementation plan phases 0-7)
+
+| Phase | State |
+|---|---|
+| 0 Baseline and threat model | done: `v0-prototype` tag, `docs/THREAT_MODEL.md` |
+| 1 Real-model evidence | **tooling done, not yet run.** `eval live` writes a per-task results table; `--backend reference` rehearses offline. Needs an API key |
+| 2 Secret lifecycle | done: `cloakagent vault`, origin-bound secrets, `EGRESS: allow` refused |
+| 3 One-command protected run | done: per-step progress, end summary, policy templates, `cloakagent demo` |
+| 4 Policy and audit usability | done: session/24 h grants, `cloakagent report list/show/html`, `docs/POLICY.md` |
+| 5 Real-page robustness | done on local pages: `eval smoke`, 7/7 patterns. Fixed wrong-element clicks on shadow DOM |
+| 6 Integration | done: MCP stdio server (`cloakagent mcp`), grant-only approval |
+| 7 Hardening and docs | done: detection profiles, quickstart, architecture, demo script. Detection caching not done |
+
+Open items: run `eval live` against a real model and paste the summary table
+into the README; in-band MCP approval (elicitation); two-process isolation.
 
 ---
 

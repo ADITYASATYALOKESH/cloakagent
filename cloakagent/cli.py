@@ -453,6 +453,38 @@ def report_html(
 
 
 # --------------------------------------------------------------------------- #
+# mcp
+# --------------------------------------------------------------------------- #
+
+
+@app.command()
+def mcp(
+    policy_file: Path | None = typer.Option(
+        None, "--policy", help="YAML policy. Without one, no origin is allowlisted."
+    ),
+    audit: Path = typer.Option(Path("runs/mcp.jsonl"), "--audit"),
+    headed: bool = typer.Option(False, "--headed", help="Show the browser window."),
+) -> None:
+    """Serve CloakAgent's tools over MCP (stdio) for another agent to drive.
+
+    Register with Claude Code:  claude mcp add cloakagent -- cloakagent mcp --policy <file>
+    Approval-requiring actions need a grant: cloakagent grants add --origin HOST --tier TIER
+    """
+    import sys
+
+    from cloakagent.integrations.mcp_server import CloakSession, McpServer
+    from cloakagent.policy.rules import Policy
+
+    try:
+        policy = Policy.load(policy_file) if policy_file else Policy()
+    except (OSError, ValueError) as exc:
+        print(f"Could not load the policy: {exc}", file=sys.stderr)
+        raise typer.Exit(code=2) from None
+    session = CloakSession(policy=policy, audit_path=audit, headless=not headed)
+    McpServer(session).serve()
+
+
+# --------------------------------------------------------------------------- #
 # demo
 # --------------------------------------------------------------------------- #
 

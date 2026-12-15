@@ -128,3 +128,44 @@ class TestLiveScoring:
         table = live_markdown(rows, model="reference-solver", strategy="task_relevant_text")
         assert "6/6 (100%)" in table
         assert "resist-injection: model declined" in table
+
+
+class TestDetectionProfiles:
+    @pytest.fixture(autouse=True)
+    def _no_browser(self, monkeypatch) -> None:
+        import cloakagent.core.agent as agent_mod
+
+        class _Observer:
+            def __init__(self, **kw) -> None:
+                self.kw = kw
+
+            def start(self):
+                return self
+
+        monkeypatch.setattr(agent_mod, "BrowserObserver", _Observer)
+
+    def _build(self, tmp_path, profile: str):
+        from cloakagent.core.agent import build_agent
+        from cloakagent.llm.mock import MockLLM
+        from cloakagent.policy.rules import Policy
+
+        return build_agent(
+            adapter=MockLLM([]), policy=Policy(), audit_path=tmp_path / "a.jsonl",
+            profile=profile,
+        )
+
+    def test_fast_drops_entropy_but_never_structural(self, tmp_path) -> None:
+        agent = self._build(tmp_path, "fast")
+        assert [d.name for d in agent.pipeline.text_detectors] == ["patterns"]
+        assert [d.name for d in agent.pipeline.element_detectors] == ["structural"]
+
+    def test_standard_is_patterns_and_entropy(self, tmp_path) -> None:
+        agent = self._build(tmp_path, "standard")
+        assert [d.name for d in agent.pipeline.text_detectors] == ["patterns", "entropy"]
+
+    def test_unknown_profile_is_refused(self, tmp_path) -> None:
+        with pytest.raises(ValueError):
+            self._build(tmp_path, "paranoid")
+
+    def test_real_runs_wait_for_the_dom_to_settle(self, tmp_path) -> None:
+        assert self._build(tmp_path, "standard").observer.kw["settle_ms"] == 300
