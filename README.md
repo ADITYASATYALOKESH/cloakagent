@@ -19,7 +19,7 @@ origin the user has approved.
 >
 > **Start here:** [Quickstart](docs/QUICKSTART.md) · [Threat model](docs/THREAT_MODEL.md)
 > · [Architecture](docs/ARCHITECTURE.md) · [Policy](docs/POLICY.md)
-> · [Demo script](docs/DEMO_SCRIPT.md)
+> · [Demo script](docs/DEMO_SCRIPT.md) · [Viva sheet](docs/VIVA.md)
 
 ## The idea in one step
 
@@ -457,6 +457,11 @@ text extraction past a thinking block, and error translation.
 Audit logs are gitignored. In baseline mode they contain unsanitized page
 content by design — measuring that exposure is the point — so treat them as
 sensitive artifacts.
+
+The submitted SRS and literature review, aligned with this implementation, are in
+[`docs/submission/`](docs/submission/). MIT licensed; see [`LICENSE`](LICENSE).
+CI runs lint, the non-browser tests, the browser tests, `eval run`, `eval smoke`
+and the demo on every push.
 
 The [threat model](docs/THREAT_MODEL.md), [architecture](docs/ARCHITECTURE.md),
 [policy reference](docs/POLICY.md), [quickstart](docs/QUICKSTART.md) and
