@@ -8,11 +8,11 @@ Built only from that task's audit events, never from live state. The report
 therefore describes what was recorded, and cannot drift from the log.
 
 Privacy rule: a report carries categories, counts, placeholders, element refs,
-policy rule names, and hostnames -- nothing else. Model payloads, free-text
-reasons, and executor error details are deliberately left out: in passthrough
-mode the payload is raw page content, and error strings and reasons can quote a
-typed value or a full URL. A report must be safe to keep, read, and share in a
-way the audit log is not.
+policy rule names, and hostnames -- nothing else. The task text, model payloads,
+free-text reasons, and executor error details are deliberately left out: a user
+can type a password into the task, in passthrough mode the payload is raw page
+content, and error strings and reasons can quote a typed value or a full URL. A
+report must be safe to keep, read, and share in a way the audit log is not.
 """
 
 from __future__ import annotations
@@ -58,7 +58,6 @@ class ChangeReport(BaseModel):
 
     run_id: str
     task_id: str
-    task: str = ""
     started_at: str | None = None
     finished_at: str | None = None
     boundary_mode: str = ""
@@ -110,7 +109,6 @@ class ChangeReport(BaseModel):
         lines = [
             f"# CloakAgent change report — {self.task_id}",
             "",
-            f"- **Task:** {self.task}",
             f"- **Run:** `{self.run_id}` · {self.started_at or '?'} → "
             f"{self.finished_at or '?'}",
             f"- **Result:** {status} in {self.steps} step(s) "
@@ -276,7 +274,6 @@ def build_change_report(events: list[AuditEvent]) -> ChangeReport:
     for e in events:
         d = e.data
         if e.stage is Stage.TASK_START:
-            report.task = str(d.get("task", ""))
             config = d.get("config") or {}
             report.model = str(config.get("model", ""))
             report.adapter = str(config.get("adapter", ""))

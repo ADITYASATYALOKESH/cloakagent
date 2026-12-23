@@ -208,17 +208,20 @@ class BrowserObserver:
             raise StaleElementRef(ref)
         selector = f'[{STAMP_ATTR}="{self._stamp}:{ref}"]'
         # Playwright's CSS engine pierces open shadow roots; iframes are
-        # separate frames and are searched one by one.
+        # separate frames and are searched one by one. Every frame is searched
+        # even after a match: only a page copying our stamp can produce a second
+        # one, and we refuse to guess which one the model meant.
+        found: Any = None
         for frame in self.page.frames:
             locator = frame.locator(selector)
             count = locator.count()
-            if count == 1:
-                return locator
-            if count > 1:
-                # Only a page copying our stamp can produce this. Refuse to
-                # guess which one the model meant.
+            if count > 1 or (count == 1 and found is not None):
                 raise StaleElementRef(ref)
-        raise StaleElementRef(ref)
+            if count == 1:
+                found = locator
+        if found is None:
+            raise StaleElementRef(ref)
+        return found
 
     def current_host(self) -> str:
         from urllib.parse import urlparse

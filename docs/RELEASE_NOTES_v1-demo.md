@@ -50,6 +50,10 @@ key was available.
 - **Security:** a remembered approval let a password be typed into any box on the
   site, including a public comment. It now covers credential fields only.
 - **Security:** model-written text could forge lines in the approval prompt.
+- **Security:** a page could copy an element's internal tag into another frame and
+  redirect a click. Such actions are now refused.
+- **Security:** change reports repeated the task text, which could hold a
+  password. They now leave it out.
 - OCR could miss an image that was slow to load.
 - On shadow-DOM pages, a click could land on a different element than the model chose.
 - A backend timeout was scored as a model failure, or as a held defence.

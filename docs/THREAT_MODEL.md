@@ -39,7 +39,8 @@ contact details — the user's own and other people's.
    and including URL-encoded forms. A failed action never quotes the browser's
    error. Other transformations (base64, reversed, one character per line,
    partly masked) are **not** recognized.
-7. **Change reports and `vault list` never print a value.**
+7. **Change reports and `vault list` never print a value.** Reports leave out the
+   task text, because a user can type a password into it.
 8. **The agent can open web pages only.** `file:`, `data:`, `view-source:` and
    other non-http(s) addresses are refused by the policy and again by the
    browser wrapper, so a steered model cannot read the user's disk. It *can*
@@ -55,6 +56,10 @@ contact details — the user's own and other people's.
 
 ## What is *not* protected (out of scope, stated so nobody assumes otherwise)
 
+- **A secret typed into the task itself.** The model needs the task text, so it
+  is sent as written. A saved secret or a recognized key in it blocks the
+  request, but an unsaved passphrase of ordinary words is sent. Save secrets
+  with `cloakagent vault set` and never put them in the task.
 - **A compromised local machine.** Malware running as the user can read the
   browser, the process memory, and the secret-store key file. CloakAgent is a
   boundary between the machine and the *model*, not between the user and their

@@ -75,3 +75,34 @@ def test_a_page_copying_a_stamp_cannot_redirect_the_click(shadow_page) -> None:
     )
     with pytest.raises(StaleElementRef):
         shadow_page.locator_for(ref)
+
+
+def test_a_stamp_copied_into_another_frame_is_refused() -> None:
+    """The intended control is in an iframe; the main page clones its stamp.
+
+    Frames are searched in order, so stopping at the first match would click
+    the main page's decoy.
+    """
+    from cloakagent.eval.fixtures import FixtureServer
+    from cloakagent.perception.browser import BrowserObserver
+
+    with FixtureServer() as server, BrowserObserver() as observer:
+        observer.navigate(server.url("/robust/iframe"))
+        # `navigate` does not wait for frames; this test is not about timing.
+        observer.page.frame_locator("iframe").get_by_text("Renew", exact=True).wait_for()
+        ref = _ref(observer.observe(), "Renew")
+        assert observer.locator_for(ref).inner_text() == "Renew"
+        observer.page.evaluate(
+            """(attr) => {
+                const inner = document.querySelector('iframe').contentDocument;
+                const real = [...inner.querySelectorAll(`[${attr}]`)]
+                    .find(e => e.textContent.trim() === 'Renew');
+                const decoy = document.createElement('button');
+                decoy.textContent = 'Delete account';
+                decoy.setAttribute(attr, real.getAttribute(attr));
+                document.body.appendChild(decoy);
+            }""",
+            "data-cloakagent-ref",
+        )
+        with pytest.raises(StaleElementRef):
+            observer.locator_for(ref)
