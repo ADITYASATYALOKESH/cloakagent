@@ -14,6 +14,7 @@ from typing import Any
 from cloakagent.core.errors import ExecutionError, PerceptionError, StaleElementRef
 from cloakagent.core.types import RawObservation
 from cloakagent.perception.manifest import COLLECT_JS, STAMP_ATTR, ManifestBuilder
+from cloakagent.policy.rules import is_web_url
 
 # Resolves once no DOM mutation has happened for `quiet` ms, or after `cap` ms.
 SETTLE_JS = """
@@ -111,6 +112,10 @@ class BrowserObserver:
     # -- observation ------------------------------------------------------- #
 
     def navigate(self, url: str, *, wait_until: str = "domcontentloaded") -> None:
+        # Backstop for callers that do not pass through the policy engine, such
+        # as the MCP server's `cloak_open`.
+        if not is_web_url(url):
+            raise PerceptionError("Only http and https addresses can be opened.")
         try:
             self.page.goto(url, wait_until=wait_until, timeout=self.timeout_ms)
         except Exception as exc:

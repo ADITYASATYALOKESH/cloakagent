@@ -8,6 +8,7 @@ permissive one.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,17 @@ DEFAULT_TIERS: dict[RiskTier, Disposition] = {
     RiskTier.DESTRUCTIVE: Disposition.REQUIRE_APPROVAL,
     RiskTier.EGRESS: Disposition.REQUIRE_APPROVAL,
 }
+
+
+def is_web_url(url: str) -> bool:
+    """True only for absolute http(s) URLs.
+
+    Navigation needs no approval, so anything else the browser would open --
+    `file:` above all, which reads the user's own disk -- must be refused.
+    Matched strictly at the first character: browsers ignore leading
+    whitespace, and guessing what they will make of it is not worth it.
+    """
+    return re.match(r"https?://[^/\s]", url, re.IGNORECASE) is not None
 
 
 class Policy(BaseModel):

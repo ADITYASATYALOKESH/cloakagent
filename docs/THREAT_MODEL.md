@@ -40,6 +40,11 @@ contact details — the user's own and other people's.
    error. Other transformations (base64, reversed, one character per line,
    partly masked) are **not** recognized.
 7. **Change reports and `vault list` never print a value.**
+8. **The agent can open web pages only.** `file:`, `data:`, `view-source:` and
+   other non-http(s) addresses are refused by the policy and again by the
+   browser wrapper, so a steered model cannot read the user's disk. It *can*
+   still open any http(s) address without approval, including hosts off the
+   allowlist and on the local network.
 
 ## What is *not* protected (out of scope, stated so nobody assumes otherwise)
 

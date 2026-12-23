@@ -15,7 +15,7 @@ from cloakagent.core.types import (
     RiskTier,
     SanitizedContext,
 )
-from cloakagent.policy.rules import Policy
+from cloakagent.policy.rules import Policy, is_web_url
 from cloakagent.privacy.vault import Vault
 
 # Base tier per action verb, before context raises it.
@@ -103,7 +103,8 @@ class PolicyEngine:
         origin = self._target_origin(proposal, context)
 
         decision = (
-            self._check_blocked_origin(tier, origin)
+            self._check_web_url(proposal, tier)
+            or self._check_blocked_origin(tier, origin)
             or self._check_credential_origin(proposal, tier, origin)
             or self._check_allowed_origin(tier, origin)
             or self._check_new_origin(tier, origin)
@@ -113,6 +114,18 @@ class PolicyEngine:
         if decision.disposition is Disposition.DENY:
             self.denied.append(decision)
         return decision
+
+    @staticmethod
+    def _check_web_url(proposal: ActionProposal, tier: RiskTier) -> PolicyDecision | None:
+        """Navigation is allowed anywhere on the web, and nowhere else."""
+        if proposal.action is ActionType.NAVIGATE and not is_web_url(proposal.url or ""):
+            return PolicyDecision(
+                disposition=Disposition.DENY,
+                tier=tier,
+                reason="Only http and https addresses can be opened.",
+                rule="not_a_web_url",
+            )
+        return None
 
     def _check_blocked_origin(self, tier: RiskTier, origin: str) -> PolicyDecision | None:
         if self.policy.origin_blocked(origin):
