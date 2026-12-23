@@ -1,9 +1,9 @@
 # CloakAgent — status
 
-Last updated 2026-12-15. Kept current so the project's state is readable without
+Last updated 2026-12-23. Kept current so the project's state is readable without
 reconstructing it from commits.
 
-- **Tests:** 529 passing (~1.5 min; 466 without Playwright), ruff clean
+- **Tests:** 532 passing (~1.5 min; 467 without Playwright), ruff clean
 - **Baseline:** tag `v0-prototype`; numbers archived in `docs/baseline/`
 
 ## Since v0 (implementation plan phases 0-7)
@@ -11,7 +11,7 @@ reconstructing it from commits.
 | Phase | State |
 |---|---|
 | 0 Baseline and threat model | done: `v0-prototype` tag, `docs/THREAT_MODEL.md` |
-| 1 Real-model evidence | **tooling done, not yet run.** `eval live` writes a per-task results table; `--backend reference` rehearses offline. Needs an API key |
+| 1 Real-model evidence | **partly done.** Local `llama3.2:3b` run: 0/6 tasks, 0 values sent, injection blocked. A stronger model is still needed. `eval live` writes a per-task results table; `--backend reference` rehearses offline. The Claude run needs an API key |
 | 2 Secret lifecycle | done: `cloakagent vault`, origin-bound secrets, `EGRESS: allow` refused |
 | 3 One-command protected run | done: per-step progress, end summary, policy templates, `cloakagent demo` |
 | 4 Policy and audit usability | done: session/24 h grants, `cloakagent report list/show/html`, `docs/POLICY.md` |
@@ -19,7 +19,7 @@ reconstructing it from commits.
 | 6 Integration | done: MCP stdio server (`cloakagent mcp`), grant-only approval |
 | 7 Hardening and docs | done: detection profiles, quickstart, architecture, demo script. Detection caching not done |
 
-Open items: run `eval live` against a real model and paste the summary table
+Open items: run `eval live` against a capable model and paste the summary table
 into the README; in-band MCP approval (elicitation); two-process isolation.
 
 ---
@@ -218,7 +218,7 @@ Everything in the deterministic path, end to end, against a real browser:
 
 | Gap | Why it matters |
 |---|---|
-| **No live model run.** `eval live` is built and tested but has never called an API — no credentials on this machine. | The second central claim ("a real model can act on minimized context") rests only on reference solutions, which are weaker evidence. |
+| **No live run on a capable model.** Only a 3B local model has completed the suite (0/6 tasks, 0 exposure). | The second central claim ("a real model can act on minimized context") rests only on reference solutions, which are weaker evidence. |
 | **NER layer cannot run on this machine.** Importing spaCy fails: Windows Application Control blocks its compiled extensions (`phrasematcher`, `ner`). Downloading the model would not help. | Names, orgs, and locations are currently undetected. Recall on person-name PII is effectively zero. Needs another machine, or an allow-rule for the venv. |
 | **`withheld_visual_items` has a small residual overcount.** It counts OCR findings absent from the page's text (exact match on letters and digits; approximate match for long mixed tokens OCR tends to corrupt). A full `--ocr` run reports 5: the 3 genuinely pixel-only values on `/scan`, plus 2 OCR misreads of values that are also in the DOM (a PAN with one digit misread, a truncated key at 79% similarity). Before the fix it reported 216. | The error is deliberately an overcount, so the model is never told less was withheld than really was. Purely numeric identifiers are matched exactly by design: one digit off is a different card. |
 | **OCR adds no exposure reduction, by design.** Egress is text-only, so pixels never cross; exposure is 242 → 0 with or without `--ocr`. | OCR's benefit here is awareness (the model can be told something was withheld), not protection. It becomes protective only if screenshots are ever sent. |

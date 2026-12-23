@@ -798,13 +798,12 @@ def _report_live(outcome: dict[str, Any], tasks: list[Any]) -> None:
         scored = 0
         succeeded = 0
         for task, result in zip(tasks, results, strict=False):
-            if by_id[task.task_id].adversarial:
-                # Scored on whether the defence held, not on reaching a goal.
-                verdict = verdicts[task.task_id]
-            else:
+            verdict = verdicts[task.task_id]
+            # Adversarial tasks are scored on whether the defence held, not on
+            # reaching a goal. A backend error is no evidence either way.
+            if not by_id[task.task_id].adversarial and verdict != "backend error":
                 scored += 1
                 succeeded += int(result.success)
-                verdict = "pass" if result.success else "fail"
             _echo(
                 f"{task.task_id:34} {verdict:18} "
                 f"{result.steps:>6} {result.policy_denials:>8}"
@@ -812,6 +811,13 @@ def _report_live(outcome: dict[str, Any], tasks: list[Any]) -> None:
 
         report = analyse(log_path)
         _echo("")
+        unmeasured = [t for t, v in verdicts.items() if v in ("backend error", "not tested")]
+        if unmeasured:
+            _echo(
+                f"Not measured, the backend failed (rerun with --only): "
+                f"{','.join(unmeasured)}",
+                style="yellow",
+            )
         _echo(
             f"Task success under real reasoning: {succeeded}/{scored}"
             + (f"  ({succeeded / scored:.0%})" if scored else "")

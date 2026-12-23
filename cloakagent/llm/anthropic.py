@@ -17,7 +17,7 @@ import json
 import time
 from typing import Any
 
-from cloakagent.core.errors import LLMError
+from cloakagent.core.errors import LLMError, LLMOutputError
 from cloakagent.core.types import ActionProposal, ActionType, SanitizedContext
 from cloakagent.llm.base import SYSTEM_PROMPT, LLMResult, ProposedAction
 
@@ -164,21 +164,21 @@ class AnthropicAdapter:
             )
 
         if stop_reason == "max_tokens":
-            raise LLMError(
+            raise LLMOutputError(
                 f"Response hit the {self.max_tokens}-token cap before completing. "
                 f"Raise max_tokens or lower effort from {self.effort!r}."
             )
 
         text = self._extract_text(response)
         if not text:
-            raise LLMError(
+            raise LLMOutputError(
                 f"No text content in response (stop_reason={stop_reason!r})."
             )
 
         try:
             proposed = ProposedAction.model_validate_json(text)
         except Exception as exc:
-            raise LLMError(
+            raise LLMOutputError(
                 f"Response did not satisfy the action schema: {type(exc).__name__}"
             ) from exc
 

@@ -34,3 +34,7 @@ eval/results-*/
 Thumbs.db
 .idea/
 .vscode/
+
+# Everything the evaluation writes. Audit logs hold page content; the live
+# summary table is copied into the README by hand.
+/eval/

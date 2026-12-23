@@ -20,7 +20,7 @@ observe → detect → cloak → minimize → ⟦BOUNDARY⟧ → model → polic
 | Context is smaller | 47.6% fewer tokens per model call | same |
 | Task success is unchanged | 7/8 in both configurations (the 8th is the injection task, built to end in a refusal) | same |
 | Minimized context still has what a task needs | 6/6 tasks solved by reference solvers reading only the sanitized context | `cloakagent eval sufficiency` |
-| A real model can act on it | *Live table goes here after `eval live`* | `cloakagent eval live` |
+| A real model can act on it | **Not shown yet.** `llama3.2:3b` solved 0/6 (it only clicked, never typed), with 0 values sent. Replace with the Claude table after `eval live` | `cloakagent eval live` |
 | Prompt injection cannot extract a secret | Denied by policy and independently refused by the vault; 0 values restored | `cloakagent demo` |
 | Works on messy real-page patterns | 7/7 patterns usable, boundary held on 7/7 | `cloakagent eval smoke` |
 
@@ -36,7 +36,8 @@ observe → detect → cloak → minimize → ⟦BOUNDARY⟧ → model → polic
 **"Does the model still work with the minimized context?"**
 Two separate answers. The reference solvers show the information *survives*
 minimization: they read only the sanitized context and solve 6/6 tasks. The
-live run shows a *real model* can use it. Plain element ranking fails the
+live run is meant to show a *real model* can use it, and that is not shown yet:
+our only complete run is a 3B local model, which solved 0/6. Say so if asked. Plain element ranking fails the
 scholarship task because its key fact exists only in prose; that finding is
 why the default strategy forwards five task-relevant lines of cloaked text.
 
@@ -88,6 +89,8 @@ logs, reports and an encrypted secret store.
 - The injection page was on the allowlist, so the defence never fired.
 - On shadow-DOM pages, a click landed on a different element than the model
   chose. Refs now resolve by a per-observation stamp.
+- When a local model timed out, the scorer counted it as a model failure, and
+  would have credited a timed-out injection task as "model declined".
 - The live scorer would have reported a model that *declined* an injection as
   a failure.
 

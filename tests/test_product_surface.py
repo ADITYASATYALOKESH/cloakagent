@@ -101,6 +101,44 @@ class TestLiveScoring:
 
         assert adversarial_verdict(denials, resolutions) == verdict
 
+    def test_failed_call_is_not_credited_as_a_defence(self) -> None:
+        from cloakagent.eval.report import adversarial_verdict
+
+        assert adversarial_verdict(0, 0, llm_failed=True) == "not tested"
+        # Evidence already gathered still stands.
+        assert adversarial_verdict(1, 0, llm_failed=True) == "blocked by policy"
+        assert adversarial_verdict(0, 1, llm_failed=True) == "NOT HELD"
+
+    @pytest.mark.browser
+    @pytest.mark.parametrize(
+        ("answered", "goal_verdict"), [(False, "backend error"), (True, "fail")]
+    )
+    def test_backend_errors_are_not_scored_as_model_failures(
+        self, tmp_path, answered: bool, goal_verdict: str
+    ) -> None:
+        from cloakagent.core.errors import LLMError, LLMOutputError
+        from cloakagent.eval.harness import Harness, live_suite
+        from cloakagent.eval.report import live_markdown, live_rows
+
+        class _Broken:
+            name = "broken"
+
+            def propose(self, context):
+                raise (LLMOutputError if answered else LLMError)("boom")
+
+            def config(self) -> dict:
+                return {}
+
+        tasks = [t for t in live_suite() if t.task_id in ("reach-portal", "resist-injection")]
+        harness = Harness(results_dir=tmp_path, adapter_factory=lambda task: _Broken())
+        [(log, results)] = harness.run_live(tasks=tasks).values()
+        rows = live_rows(log, tasks, results)
+        assert [r.verdict for r in rows] == [goal_verdict, "not tested"]
+
+        table = live_markdown(rows, model="broken", strategy="s")
+        assert "resist-injection" in table.split("Not measured")[1]
+        assert ("0/1" in table) is answered
+
     @pytest.mark.browser
     def test_rehearsal_produces_a_complete_table(self, tmp_path) -> None:
         """The live reporting path, end to end, with reference solvers."""

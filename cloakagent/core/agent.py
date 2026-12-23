@@ -25,6 +25,7 @@ from cloakagent.audit.log import AuditLog
 from cloakagent.core.errors import (
     BoundaryViolation,
     LLMError,
+    LLMOutputError,
     PerceptionError,
     StepBudgetExhausted,
 )
@@ -199,7 +200,15 @@ class AgentCore:
                 result = self.adapter.propose(context)
                 rec.update(result.audit_view())
         except LLMError as exc:
-            self.audit.record(Stage.ERROR, step, {"error": str(exc), "stage": "llm"})
+            self.audit.record(
+                Stage.ERROR,
+                step,
+                {
+                    "error": str(exc),
+                    "stage": "llm",
+                    "model_answered": isinstance(exc, LLMOutputError),
+                },
+            )
             self._progress(f"  model    error: {type(exc).__name__}")
             return self._result(task, False, step, f"Reasoning failed: {exc}")
 
