@@ -218,3 +218,24 @@ class TestEveryRunWritesAReport:
         monkeypatch.setattr(AgentCore, "__init__", no_reports)
         out = _run(tmp_path, BoundaryMode.ENFORCED, MinimizationStrategy.TASK_RELEVANT)
         assert not (out / "reports").exists()
+
+
+def test_task_text_never_reaches_a_report(tmp_path: Path) -> None:
+    """A user may type a password into the task itself, and no detector can be
+    relied on to spot it, so the text is left out rather than cleaned."""
+    secret = "correct horse battery"
+    log = AuditLog(
+        tmp_path / "audit.jsonl",
+        boundary_mode=BoundaryMode.ENFORCED,
+        strategy=MinimizationStrategy.TASK_RELEVANT_TEXT,
+    )
+    log.begin_task("t1", f"sign in with {secret}", {"model": "m", "adapter": "a"})
+    log.end_task(success=True, steps=1, reason="done")
+    log.close()
+    assert secret in (tmp_path / "audit.jsonl").read_text(encoding="utf-8")
+
+    report = build_change_report(task_events(tmp_path / "audit.jsonl", log.run_id, "t1"))
+    write_change_report(report, tmp_path / "reports")
+    written = [f.read_text(encoding="utf-8") for f in (tmp_path / "reports").iterdir()]
+    assert len(written) == 3
+    assert not any(secret in text for text in written)

@@ -62,6 +62,15 @@ class VaultEntry(BaseModel):
     one tells the model a card number exists and invites it to type it.
     """
 
+    bound_origins: list[str] = Field(default_factory=list)
+    """Origins this value may be restored on, in addition to the allowlist.
+
+    Empty means the session allowlist alone decides. A secret loaded from the
+    persistent store carries the origin it was saved for, so a password for
+    `portal.college.edu` is refused on `library.college.edu` even when both
+    are allowlisted.
+    """
+
     def audit_view(self) -> dict[str, Any]:
         """Safe for the audit log: describes the entry, reveals nothing."""
         return {
@@ -70,6 +79,7 @@ class VaultEntry(BaseModel):
             "length": self.length,
             "resolve_count": self.resolve_count,
             "seeded": self.seeded,
+            "bound": bool(self.bound_origins),
         }
 
 
@@ -109,7 +119,12 @@ class Vault:
     # -- storing ----------------------------------------------------------- #
 
     def store(
-        self, value: str, category: SensitiveCategory, *, seeded: bool = False
+        self,
+        value: str,
+        category: SensitiveCategory,
+        *,
+        seeded: bool = False,
+        bind_origins: set[str] | list[str] | None = None,
     ) -> str:
         """Protect `value` and return its placeholder.
 
@@ -121,6 +136,10 @@ class Vault:
 
         `seeded` marks a value the user authorized the agent to use, as opposed
         to one the cloaker minted from page content. See `VaultEntry.seeded`.
+
+        `bind_origins` restricts where a seeded value may be restored. Binding
+        only ever narrows: a value bound twice is restorable on either origin,
+        and an unbound seeded value is not narrowed by a later binding.
         """
         if not value:
             raise VaultError("Cannot store an empty value.")
@@ -130,8 +149,14 @@ class Vault:
         if existing is not None:
             # A value already seen as page content and later seeded is
             # authorized from then on; the reverse must not revoke it.
+            entry = self._entries[existing]
             if seeded:
-                self._entries[existing].seeded = True
+                was_seeded = entry.seeded
+                entry.seeded = True
+                if bind_origins and (entry.bound_origins or not was_seeded):
+                    entry.bound_origins = sorted(
+                        set(entry.bound_origins) | {o.lower() for o in bind_origins}
+                    )
             return existing
 
         placeholder = self._next_placeholder(category)
@@ -142,6 +167,7 @@ class Vault:
             value_hash=digest,
             length=len(value),
             seeded=seeded,
+            bound_origins=sorted({o.lower() for o in bind_origins or []}) if seeded else [],
         )
         self._index[digest] = placeholder
         return placeholder
@@ -178,6 +204,12 @@ class Vault:
                 f"not in the policy allowlist. A protected value is never "
                 f"restored for an unapproved destination."
             )
+        if not self.binding_allows(placeholder, origin):
+            self.denied_resolutions.append((placeholder, origin))
+            raise VaultAccessDenied(
+                f"Refusing to resolve {placeholder} for origin {origin!r}: the "
+                f"value is bound to {', '.join(entry.bound_origins)}."
+            )
 
         entry.resolve_count += 1
         try:
@@ -205,6 +237,19 @@ class Vault:
 
         return PLACEHOLDER_RE.sub(substitute, text)
 
+    def binding_allows(self, placeholder: str, origin: str) -> bool:
+        """True unless `placeholder` is bound to origins that exclude `origin`."""
+        from cloakagent.privacy.secret_store import origin_matches
+
+        entry = self._entries.get(placeholder)
+        if entry is None or not entry.bound_origins:
+            return True
+        return origin_matches(origin, entry.bound_origins)
+
+    def bound_origins_of(self, placeholder: str) -> list[str]:
+        entry = self._entries.get(placeholder)
+        return list(entry.bound_origins) if entry else []
+
     def origin_allowed(self, origin: str) -> bool:
         """True when `origin` may receive restored values.
 
@@ -225,6 +270,54 @@ class Vault:
         return False
 
     # -- inspection -------------------------------------------------------- #
+
+    # Shorter values match ordinary text by coincidence.
+    MIN_EXACT_MATCH = 6
+
+    @staticmethod
+    def _variant_pattern(value: str) -> re.Pattern[str]:
+        """Match `value` however a page is likely to echo it.
+
+        Ignores case, treats any run of whitespace (including line breaks and
+        non-breaking spaces) as one gap, and accepts percent- and plus-encoding.
+        """
+        from urllib.parse import quote
+
+        parts = []
+        for chunk in re.findall(r"\s+|\S", value.strip()):
+            if chunk.isspace():
+                parts.append(r"(?:\s|\+|%20|%0D|%0A|%09|%C2%A0)+")
+            else:
+                encoded = "".join(f"%{b:02X}" for b in chunk.encode("utf-8"))
+                forms = {re.escape(chunk), re.escape(encoded), re.escape(quote(chunk))}
+                parts.append(f"(?:{'|'.join(sorted(forms))})")
+        return re.compile("".join(parts), re.IGNORECASE)
+
+    def seeded_spans(self, text: str) -> list[tuple[int, int, str]]:
+        """(start, end, placeholder) wherever a user-supplied value appears.
+
+        Detectors recognise what *looks* sensitive. A passphrase of ordinary
+        words does not, but the vault knows it exactly. The cloaker uses this to
+        replace such values and the boundary uses it to refuse any that remain.
+        """
+        if not text:
+            return []
+        spans = []
+        for entry in self._entries.values():
+            if not entry.seeded or entry.length < self.MIN_EXACT_MATCH:
+                continue
+            value = self._fernet.decrypt(entry.ciphertext.encode("ascii")).decode("utf-8")
+            if len(value.strip()) < self.MIN_EXACT_MATCH:
+                continue
+            spans += [
+                (m.start(), m.end(), entry.placeholder)
+                for m in self._variant_pattern(value).finditer(text)
+            ]
+        return spans
+
+    def seeded_values_in(self, text: str) -> list[str]:
+        """Categories of user-supplied values present in `text`; never values."""
+        return [str(self._entries[p].category) for _, _, p in self.seeded_spans(text)]
 
     def placeholders(self) -> list[str]:
         """Every placeholder name. Safe to include in a sanitized context.

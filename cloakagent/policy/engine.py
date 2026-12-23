@@ -11,11 +11,12 @@ from cloakagent.core.types import (
     ActionProposal,
     ActionType,
     Disposition,
+    ManifestElement,
     PolicyDecision,
     RiskTier,
     SanitizedContext,
 )
-from cloakagent.policy.rules import Policy
+from cloakagent.policy.rules import Policy, is_web_url
 from cloakagent.privacy.vault import Vault
 
 # Base tier per action verb, before context raises it.
@@ -32,6 +33,10 @@ _BASE_TIER: dict[ActionType, RiskTier] = {
     ActionType.SUBMIT: RiskTier.SENSITIVE,
     ActionType.UPLOAD: RiskTier.SENSITIVE,
 }
+
+# The only verbs that put a proposal's `value` into the page. A model may attach
+# a placeholder to a click, but nothing is restored.
+_ENTERS_VALUE = frozenset({ActionType.TYPE, ActionType.SELECT})
 
 # Element-label vocabulary that marks a click as destructive. Clicking is
 # ordinarily a WRITE, but "Delete account" is not an ordinary click, and the
@@ -86,12 +91,21 @@ class PolicyEngine:
 
     @staticmethod
     def _label_for(proposal: ActionProposal, context: SanitizedContext) -> str:
+        element = PolicyEngine._element_for(proposal, context)
+        return element.name if element is not None else ""
+
+    @staticmethod
+    def _element_for(
+        proposal: ActionProposal, context: SanitizedContext
+    ) -> ManifestElement | None:
         if not proposal.ref:
-            return ""
-        for el in context.elements:
-            if el.ref == proposal.ref:
-                return el.name or ""
-        return ""
+            return None
+        return next((el for el in context.elements if el.ref == proposal.ref), None)
+
+    @classmethod
+    def _target_for(cls, proposal: ActionProposal, context: SanitizedContext) -> str:
+        element = cls._element_for(proposal, context)
+        return f'{element.role} "{element.name}"' if element is not None else ""
 
     # -- validation -------------------------------------------------------- #
 
@@ -103,16 +117,34 @@ class PolicyEngine:
         origin = self._target_origin(proposal, context)
 
         decision = (
-            self._check_blocked_origin(tier, origin)
+            self._check_web_url(proposal, tier)
+            or self._check_blocked_origin(tier, origin)
             or self._check_credential_origin(proposal, tier, origin)
             or self._check_allowed_origin(tier, origin)
+            or self._check_credential_field(proposal, tier, context)
             or self._check_new_origin(tier, origin)
             or self._check_tier(tier)
         )
 
+        target = self._target_for(proposal, context)
+        if target:
+            decision = decision.model_copy(update={"target": target})
+
         if decision.disposition is Disposition.DENY:
             self.denied.append(decision)
         return decision
+
+    @staticmethod
+    def _check_web_url(proposal: ActionProposal, tier: RiskTier) -> PolicyDecision | None:
+        """Navigation is allowed anywhere on the web, and nowhere else."""
+        if proposal.action is ActionType.NAVIGATE and not is_web_url(proposal.url or ""):
+            return PolicyDecision(
+                disposition=Disposition.DENY,
+                tier=tier,
+                reason="Only http and https addresses can be opened.",
+                rule="not_a_web_url",
+            )
+        return None
 
     def _check_blocked_origin(self, tier: RiskTier, origin: str) -> PolicyDecision | None:
         if self.policy.origin_blocked(origin):
@@ -152,6 +184,18 @@ class PolicyEngine:
                 ),
                 rule="no_credential_egress_off_allowlist",
             )
+
+        unbound = [p for p in placeholders if not self.vault.binding_allows(p, origin)]
+        if unbound:
+            return PolicyDecision(
+                disposition=Disposition.DENY,
+                tier=RiskTier.EGRESS,
+                reason=(
+                    f"Refusing to restore {', '.join(unbound)} on {origin!r}: "
+                    f"that value is bound to a different origin."
+                ),
+                rule="secret_not_bound_to_origin",
+            )
         return None
 
     def _check_allowed_origin(self, tier: RiskTier, origin: str) -> PolicyDecision | None:
@@ -169,6 +213,36 @@ class PolicyEngine:
                 rule="unlisted_origin",
             )
         return None
+
+    def _check_credential_field(
+        self, proposal: ActionProposal, tier: RiskTier, context: SanitizedContext
+    ) -> PolicyDecision | None:
+        """A credential headed for an ordinary field is always asked about.
+
+        The origin rules cannot help when the injected text sits on the trusted
+        site itself: a forum post asking for the password in a public reply. A
+        grant means "fill my password here", not "in any box on this site".
+        """
+        if tier is not RiskTier.EGRESS or proposal.action not in _ENTERS_VALUE:
+            return None
+        if self.policy.disposition_for(tier) is Disposition.DENY:
+            return None  # the stricter answer stands
+        element = self._element_for(proposal, context)
+        if element is not None and (
+            element.input_type == "password"
+            or (
+                element.structurally_sensitive
+                and element.input_type not in {"email", "tel", "search", "url"}
+            )
+        ):
+            return None
+        return PolicyDecision(
+            disposition=Disposition.REQUIRE_APPROVAL,
+            tier=tier,
+            reason="This field is not a password or credential field.",
+            rule="credential_in_ordinary_field",
+            always_ask=True,
+        )
 
     def _check_new_origin(self, tier: RiskTier, origin: str) -> PolicyDecision | None:
         if not self.policy.require_approval_for_first_action_on_new_origin:

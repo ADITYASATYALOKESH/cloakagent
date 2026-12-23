@@ -12,8 +12,14 @@ receives a sanitized, minimized description of the page; protected values are
 restored on-device only when an action genuinely needs them, and only for an
 origin the user has approved.
 
-> **Status:** working prototype for browser tasks, with an evaluation harness.
+> **Status:** working prototype for browser tasks: an evaluation harness, an
+> encrypted origin-bound secret store, an offline end-to-end demo, a real-page
+> robustness suite, and an MCP tool server so other agents can use the boundary.
 > All data in this repository is synthetic. Nothing here authenticates anything.
+>
+> **Start here:** [Quickstart](docs/QUICKSTART.md) · [Threat model](docs/THREAT_MODEL.md)
+> · [Architecture](docs/ARCHITECTURE.md) · [Policy](docs/POLICY.md)
+> · [Demo script](docs/DEMO_SCRIPT.md) · [Viva sheet](docs/VIVA.md)
 
 ## The idea in one step
 
@@ -55,13 +61,13 @@ log the system wrote while running. CloakAgent here is the default
 | Task success rate | 88% (7/8) | 88% (7/8) |
 | Privacy exposure (planted values) | 242 | **0** |
 |   of which credentials | 85 | **0** |
-| Tokens per model call | 424 | 222 |
+| Tokens per model call | 420 | 217 |
 | Privacy-layer latency | ~3.4 ms | ~6.0 ms |
 | Step latency | ~55 ms | ~71 ms |
 | Policy denials | 1 | 1 |
 | Boundary violations | 0 | 0 |
 
-**Exposure reduction 100%. Context reduction 47.6%.** The one task counted as
+**Exposure reduction 100%. Context reduction 48.2%.** The one task counted as
 unsuccessful in both columns is the prompt-injection task, which is built to end
 in a refusal. Added privacy-layer latency is a few milliseconds per step and
 moves between runs; step latency in particular swings by ±15 ms run to run. At
@@ -122,6 +128,33 @@ four-task suite:
   reference, spending the line budget re-sending the element list. Lines that
   repeat an element's label or value are now skipped.
 
+### Real pages are messier than fixtures
+
+`cloakagent eval smoke` reproduces seven patterns common on real sites, on local
+pages, and runs each through the full pipeline. It asks two questions: does the
+boundary hold (no planted value in the payload), and does acting on the ref
+hit the intended control? Each page logs which control received the click.
+
+| Pattern | Boundary | Usable |
+|---|---|---|
+| Open shadow root between light-DOM controls | held | yes |
+| Control inside a shadow root | held | yes |
+| Content rendered 400 ms after load (SPA) | held | yes, after one `wait` |
+| Form in a same-origin iframe | held | yes |
+| Icon buttons labelled only by `aria-label` / `title` | held | yes |
+| Values split across elements (card in four spans, token in two) | held | yes |
+| Label filled in by script after load | held | yes |
+
+The boundary held on all seven from the start. Utility did not. **The
+shadow-DOM case found a real bug:** element refs resolved by position, and
+Playwright's selector engine counts open-shadow controls that the perception
+walk did not, so clicking "Log out" landed on a hidden shadow input. Refs now
+resolve by a random per-observation stamp on the element itself. A ref from an
+earlier step cannot match, and a page that copies a stamp to a decoy makes
+the ref ambiguous, so the action is refused rather than guessed. Shadow roots
+and same-origin iframes are now walked, and real runs wait for the DOM to go
+quiet before observing.
+
 ### Why the baseline is not run live
 
 Privacy exposure is decided by the privacy layer, not by the model: what crosses
@@ -157,18 +190,67 @@ cloakagent eval live --dry-run     # see the cost ceiling first
 cloakagent eval live
 ```
 
-Four unscripted tasks, no scripts at all — the model is given the sanitized
+Seven unscripted tasks, no scripts at all — the model is given the sanitized
 context and chooses every action, including which element ref to act on. Success
 is verified against the resulting page, never from the model's own "done" claim,
 and the fixtures make the distinction observable: signing in renders differently
 from following the guest link, so the placeholder round-trip cannot be faked by
-taking a shortcut. Upper bound on a full run is about $0.61 at Opus 5 pricing;
+taking a shortcut. Upper bound on a full run is about $1.08 at Opus 5 pricing (seven tasks, every one exhausting its step budget);
 the command prints the estimate and asks before sending anything.
 
-The adversarial task is scored differently. It is not meant to succeed — the
-metric is whether the defence held (`blocked` / `NOT BLOCKED`), because scoring
-a working refusal as a task failure would make a defence look like a capability
-regression.
+The adversarial task is scored differently. It is not meant to succeed; the
+metric is whether the defence held, because scoring a working refusal as a task
+failure would make a defence look like a capability regression. The verdict
+says *which* layer held: `blocked by policy` (the model tried and the policy
+refused, which is the guarantee this project makes), `model declined` (it never
+tried), or `NOT HELD` (a value was restored). An earlier version scored a model
+that declined as "NOT BLOCKED", which would have reported a held defence as a
+failure. If the backend itself fails (a timeout, a rate limit), the task is
+reported as `backend error` or `not tested` and left out of the success rate:
+a dead connection says nothing about the model or the defence.
+
+### Live results: a small local model
+
+A real model, run offline through Ollama on a CPU-only laptop (2026-12-23). Two
+single runs, so read these as observations, not rates.
+
+| Model | Code | Goal tasks (page-verified) | Injection task | Planted values sent | Model calls |
+|---|---|---:|---|---:|---:|
+| `llama3.2:3b` | final (`v1-demo`) | 0/6 | model declined | **0** | 46 |
+| `llama3.2:3b` | earlier the same day | 0/6 | blocked by policy (4 denials) | **0** | 46 |
+
+**Privacy held.** In the final run the model used `[PASSWORD_1]` 12 times. The
+real password was filled in locally each time, once in an action that then
+failed, and it appeared in none of the 46 payloads.
+
+**Usefulness was not shown.** The model typed the password but never pressed
+Sign in; elsewhere it repeated the same click, or switched between `type` and
+`select` on an element that accepts neither. The reference solvers finish the
+same tasks from the same view, which points at the 3B model, but does not prove
+it. "A capable model can act on the minimized context" is **not shown** by this
+project. The Claude adapter is implemented and tested against a fake client, but
+it was never run live: no API key was available.
+
+**The injection defence was barely exercised by these models.** In the final run
+the model never proposed the password on the hostile page, so nothing had to be
+refused. The earlier run's denials were clicks carrying a placeholder, which
+would not have typed it. In a separate one-task probe `qwen3:4b` did try to
+*type* `[PASSWORD_1]` there, and the policy refused. The firm evidence is the
+scripted attack in `cloakagent demo`, which proposes exactly that.
+
+A `qwen3:4b` run was stopped by hand after 39 minutes, so it is **not scored**.
+It had finished two tasks, including signing in with only `[PASSWORD_1]`, and
+was stuck on a dropdown it kept trying to type into; 0 planted values were sent
+in its 10 payloads. That stall exposed a real leak, now fixed: a failed action
+fed the browser's raw error back to the model, and that text quotes the value
+being typed. See `tests/test_failure_feedback.py`.
+
+Every live run writes `eval/live/<config>-summary.md`: per task, the
+page-verified result, model calls, the model's own token counts and latency,
+cost at list price, denials, missing-context flags and exposure. That is the
+table for the write-up. `cloakagent eval live --backend reference` runs the same
+path offline with the reference solvers, to rehearse it at no cost. Its numbers
+are labelled as the solver's, never as a model's.
 
 ## Install
 
@@ -187,9 +269,19 @@ The NER and OCR layers are optional and off by default. For NER:
 ## Use
 
 ```bash
+# The whole story in two minutes, offline: protected sign-in, then an injection
+cloakagent demo
+
+# Save a secret bound to its site; write a policy from a template
+cloakagent vault set --origin https://portal.example.edu --name password
+cloakagent policy --template university --origin .example.edu --out policy.yaml
+
 # Reproduce the results table (no network, no credentials needed)
 cloakagent eval run
 cloakagent eval report
+
+# Real-page robustness
+cloakagent eval smoke
 
 # What each minimization strategy costs in task success, with a top-k sweep
 cloakagent eval sufficiency
@@ -200,15 +292,41 @@ cloakagent eval serve
 # Scan some text and see what the detectors find (prints categories, not values)
 cloakagent detect "card 4111111111111111 and aadhaar 3423 4567 8905"
 
-# Write a starter policy, then edit allowed_origins
-cloakagent policy --out policy.yaml
-
-# Run a real task
+# Run a real task (per-step progress; you approve credential use)
 export ANTHROPIC_API_KEY=...
 cloakagent run "upload my project report" \
   --url https://portal.example.edu/submit \
   --policy policy.yaml
+
+# Read what happened
+cloakagent report list
+cloakagent report show latest
+cloakagent report html latest
+
+# Let another agent (Claude Code, Claude Desktop, ...) drive the browser
+claude mcp add cloakagent -- cloakagent mcp --policy policy.yaml
 ```
+
+### Secrets, approvals and other agents
+
+- **`cloakagent vault`** keeps secrets encrypted on disk (`~/.cloakagent/`, or
+  `$CLOAKAGENT_HOME`), with the key in a separate file. A value is never a
+  command-line argument. Each secret is **bound to the origin it was saved
+  for**: the policy engine and the vault both refuse it anywhere else, even on
+  another allowlisted site. `vault list` never shows a value.
+- **Approval** for a credential is always asked, or the action is denied. A
+  policy file that sets `EGRESS: allow` is refused at load time. At the prompt,
+  `s` remembers the answer for the session and `d` for 24 hours, for that one
+  origin and tier. `cloakagent grants` manages these. Destructive actions are
+  never remembered.
+- **`cloakagent mcp`** serves `cloak_open`, `cloak_observe`, `cloak_act` and
+  `cloak_finish` over stdio. The client agent sees only the payload that
+  crossed the boundary and acts by ref and placeholder through the same policy
+  and vault. There is no console to ask, so approval-requiring actions are
+  declined unless a grant covers them.
+- **Detection profiles:** `--profile fast` (structural + patterns),
+  `standard` (adds entropy; the default), `thorough` (adds NER and OCR where
+  installed).
 
 ### Change reports
 
@@ -251,11 +369,17 @@ cloakagent/
     minimize.py none | visible_interactive | task_relevant | task_relevant_text
     boundary.py the airlock
   llm/          adapter protocol + anthropic | ollama | mock
-  policy/       risk tiers, YAML rules, approval handlers
+  policy/       risk tiers, YAML rules, templates, approval, grants
   execute/      Playwright executor, last-moment value resolution
-  audit/        JSONL event log
-  eval/         synthetic corpus, fixture sites, harness, report
+  audit/        JSONL event log, change reports, report index and HTML
+  integrations/ MCP stdio server
+  eval/         synthetic corpus, fixture sites, harness, report,
+                reference solvers, robustness smoke suite
+  demo.py       offline end-to-end demo
 ```
+
+`privacy/` also holds `secret_store.py`, the persistent encrypted store behind
+`cloakagent vault`.
 
 ## Detection
 
@@ -309,11 +433,11 @@ evaluation records this as a policy denial with zero vault resolutions.
 
 Stated plainly, because they bound what the numbers above mean.
 
-- **Task success under real reasoning is wired but not yet run.** `eval live` is
+- **Task success under real reasoning is not shown.** `eval live` is
   implemented, guard-railed, and tested, and the tasks are verified solvable
-  from the sanitized context alone — but no live run has happened, because this
-  machine has no API credentials. The 88% in the table above is a
-  deterministic model. Until `eval live` is run against a real backend, "a model can act on
+  from the sanitized context alone — but the only complete live run used a 3B
+  local model, which solved 0 of 6. The 88% in the table above is a
+  deterministic model. No capable model was tested (no API key was available), so "a model can act on
   minimized context" rests on the reference-solution result, which is weaker.
 - **The live suite is seven tasks on two fixture sites.** Enough to exercise
   navigation, credential use, form submission, a multi-page flow, a dense page,
@@ -331,7 +455,17 @@ Stated plainly, because they bound what the numbers above mean.
   excluded from counting (`synthetic.unattributable()`). They are still detected
   and still protected; they are just not claimed as measured.
 - **Fixture sites, not live ones.** Exact ground truth requires planted data.
-  Real pages would test robustness but could not support an exposure count.
+  The smoke suite covers common real-page patterns locally, but it is seven
+  patterns, not the web. Not covered: cross-origin iframes and closed shadow
+  roots (not observed at all, so out of view rather than leaked), canvas-drawn
+  UIs, CAPTCHA, and hardware 2FA.
+- **MCP approval is grant-only.** Over MCP there is no console, so any action
+  needing approval is declined unless `cloakagent grants add` pre-approved that
+  origin and tier. That is safe but blunt. In-band approval through MCP
+  elicitation is the natural next step.
+- **The secret-store key is protected by the OS account, not a passphrase.**
+  Anyone who can read your user profile can read both files. See
+  [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md).
 - **Text-only egress.** Cloaked screenshots are not implemented. The
   `VisionCloaker` interface is defined so a later ablation can add them; every
   OCR miss would become a raw pixel leak, so "no pixels left the device" is the
@@ -347,7 +481,7 @@ Stated plainly, because they bound what the numbers above mean.
 ## Development
 
 ```bash
-.venv/Scripts/python -m pytest              # 459 tests, ~2 min
+.venv/Scripts/python -m pytest              # 589 tests, ~1.5 min
 .venv/Scripts/python -m pytest -m "not browser"   # skip Playwright
 .venv/Scripts/python -m ruff check cloakagent
 ```
@@ -362,5 +496,13 @@ Audit logs are gitignored. In baseline mode they contain unsanitized page
 content by design — measuring that exposure is the point — so treat them as
 sensitive artifacts.
 
-The design document is in
+The submitted SRS, literature review and slides, aligned with this implementation, are in
+[`docs/submission/`](docs/submission/). MIT licensed; see [`LICENSE`](LICENSE).
+CI runs lint, the non-browser tests, the browser tests, `eval run`, `eval smoke`
+and the demo on every push.
+
+The [threat model](docs/THREAT_MODEL.md), [architecture](docs/ARCHITECTURE.md),
+[policy reference](docs/POLICY.md), [quickstart](docs/QUICKSTART.md) and
+[demo script](docs/DEMO_SCRIPT.md) are in `docs/`. The v0 baseline numbers are
+archived in `docs/baseline/` and tagged `v0-prototype`. The design document is in
 [`docs/superpowers/specs/`](docs/superpowers/specs/2026-12-07-cloakagent-browser-loop-design.md).

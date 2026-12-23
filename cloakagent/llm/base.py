@@ -29,6 +29,8 @@ will not be given it, and you do not need it.
 `missing_context` set to true, and say what was missing. Do not guess at a target. \
 Set `missing_context` to false in every other case.
 5. When the task is complete, return action `done`.
+6. Use `type` only for text boxes. For a combobox, use `select` with the option's \
+visible text as `value`.
 
 Keep `reasoning` to one or two sentences.\
 """

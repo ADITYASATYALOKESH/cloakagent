@@ -8,11 +8,12 @@ permissive one.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from cloakagent.core.types import Disposition, RiskTier
 
@@ -25,6 +26,17 @@ DEFAULT_TIERS: dict[RiskTier, Disposition] = {
     RiskTier.DESTRUCTIVE: Disposition.REQUIRE_APPROVAL,
     RiskTier.EGRESS: Disposition.REQUIRE_APPROVAL,
 }
+
+
+def is_web_url(url: str) -> bool:
+    """True only for absolute http(s) URLs.
+
+    Navigation needs no approval, so anything else the browser would open --
+    `file:` above all, which reads the user's own disk -- must be refused.
+    Matched strictly at the first character: browsers ignore leading
+    whitespace, and guessing what they will make of it is not worth it.
+    """
+    return re.match(r"https?://[^/\s]", url, re.IGNORECASE) is not None
 
 
 class Policy(BaseModel):
@@ -54,6 +66,23 @@ class Policy(BaseModel):
     Navigation is cheap to allow and hard to review afterwards, so the first
     *action* on a new origin is the natural checkpoint.
     """
+
+    @model_validator(mode="after")
+    def _credential_use_is_never_silent(self) -> Policy:
+        """Restoring a credential may be denied or asked about, never auto-allowed.
+
+        The sanctioned way to stop being asked is a scoped, expiring grant
+        (`cloakagent grants add`), which is visible and revocable. A policy file
+        that silently allows every credential use on every allowlisted origin
+        is neither, so it is refused at load time.
+        """
+        if self.tiers.get(RiskTier.EGRESS) is Disposition.ALLOW:
+            raise ValueError(
+                "EGRESS cannot be 'allow': restoring a credential must be approved "
+                "or denied. Use `cloakagent grants add` to pre-approve one origin "
+                "for a bounded time."
+            )
+        return self
 
     def disposition_for(self, tier: RiskTier) -> Disposition:
         return self.tiers.get(tier, Disposition.REQUIRE_APPROVAL)

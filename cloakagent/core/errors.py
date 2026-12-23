@@ -98,3 +98,12 @@ class ExecutionError(CloakAgentError):
 
 class LLMError(CloakAgentError):
     """Raised when the reasoning backend failed or returned an unusable proposal."""
+
+
+class LLMOutputError(LLMError):
+    """The model answered, but with something that is not a usable proposal.
+
+    Kept apart from a plain `LLMError` (timeout, rate limit, no server) because
+    evaluation must score them differently: this one is the model's failure,
+    the other says nothing about the model at all.
+    """

@@ -15,7 +15,7 @@ import json
 import time
 from typing import Any
 
-from cloakagent.core.errors import LLMError
+from cloakagent.core.errors import LLMError, LLMOutputError
 from cloakagent.core.types import ActionProposal, ActionType, SanitizedContext
 from cloakagent.llm.base import SYSTEM_PROMPT, LLMResult, ProposedAction
 
@@ -34,7 +34,9 @@ class OllamaAdapter:
         model: str = DEFAULT_MODEL,
         host: str = DEFAULT_HOST,
         system_prompt: str = SYSTEM_PROMPT,
-        timeout: float = 120.0,
+        # CPU-only machines are slow, and a thinking model can spend minutes on
+        # one step. Too short a limit measures the hardware, not the model.
+        timeout: float = 600.0,
         num_ctx: int = 8192,
     ) -> None:
         self.model = model
@@ -99,7 +101,7 @@ class OllamaAdapter:
         latency_ms = (time.perf_counter() - started) * 1000.0
         content = (body.get("message") or {}).get("content", "")
         if not content:
-            raise LLMError("Ollama returned no message content.")
+            raise LLMOutputError("Ollama returned no message content.")
 
         try:
             proposed = ProposedAction.model_validate_json(content)
@@ -126,7 +128,7 @@ class OllamaAdapter:
                 return ProposedAction.model_validate(json.loads(content[start : end + 1]))
             except Exception:
                 pass
-        raise LLMError(
+        raise LLMOutputError(
             "Ollama response did not satisfy the action schema and could not be salvaged."
         )
 

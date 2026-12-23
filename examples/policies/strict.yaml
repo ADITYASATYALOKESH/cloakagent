@@ -1,0 +1,24 @@
+# CloakAgent policy -- Every state change asks; destructive actions are refused outright.
+#
+# Risk tiers (what the engine assigns each proposed action):
+#   READ         navigate, scroll, wait            -- harmless, allowed anywhere
+#   WRITE        click, type, select, press        -- changes page state
+#   SENSITIVE    submit, upload, or a click on "Submit/Sign in/Continue/..."
+#   DESTRUCTIVE  a click on "Delete/Pay/Transfer/Publish/..."
+#   EGRESS       typing a value that restores a protected credential
+#
+# Dispositions: allow | approve | deny.  EGRESS may be approve or deny, never
+# allow -- use `cloakagent grants add` to pre-approve one origin for a while.
+
+tiers:
+  READ: allow
+  WRITE: approve
+  SENSITIVE: approve
+  DESTRUCTIVE: deny
+  EGRESS: approve
+
+allowed_origins:
+  - .example.edu
+blocked_origins: []
+max_steps: 15
+require_approval_for_first_action_on_new_origin: true

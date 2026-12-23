@@ -1,9 +1,25 @@
 # CloakAgent — status
 
-Last updated 2026-12-08. Kept current so the project's state is readable without
+Last updated 2026-12-23. Kept current so the project's state is readable without
 reconstructing it from commits.
 
-- **Tests:** 459 passing (~2 min, incl. 21 OCR tests), ruff clean
+- **Tests:** 589 passing (~1.5 min; 518 without Playwright), ruff clean
+- **Baseline:** tag `v0-prototype`; numbers archived in `docs/baseline/`
+
+## Since v0 (implementation plan phases 0-7)
+
+| Phase | State |
+|---|---|
+| 0 Baseline and threat model | done: `v0-prototype` tag, `docs/THREAT_MODEL.md` |
+| 1 Real-model evidence | **done with a local model only.** Local `llama3.2:3b` run: 0/6 tasks, 0 values sent; on the injection page it never tried the password. `qwen3:4b` run stopped after 2 finished tasks, not scored. No capable model was tested. `eval live` writes a per-task results table; `--backend reference` rehearses offline. The Claude run was not done: no API key was available |
+| 2 Secret lifecycle | done: `cloakagent vault`, origin-bound secrets, `EGRESS: allow` refused |
+| 3 One-command protected run | done: per-step progress, end summary, policy templates, `cloakagent demo` |
+| 4 Policy and audit usability | done: session/24 h grants, `cloakagent report list/show/html`, `docs/POLICY.md` |
+| 5 Real-page robustness | done on local pages: `eval smoke`, 7/7 patterns. Fixed wrong-element clicks on shadow DOM |
+| 6 Integration | done: MCP stdio server (`cloakagent mcp`), grant-only approval |
+| 7 Hardening and docs | done: detection profiles, quickstart, architecture, demo script. Detection caching not done |
+
+Future work: run `eval live` against a capable model; in-band MCP approval (elicitation); two-process isolation.
 
 ---
 
@@ -120,7 +136,7 @@ Once the package is installed, `cloakagent ...` works in place of
 | Adapter | State |
 |---|---|
 | Anthropic (`claude-opus-5` default) | implemented, **never called live** |
-| Ollama (local) | implemented, **never called live** |
+| Ollama (local) | works; full live run with `llama3.2:3b` |
 | Mock (scripted / responder) | works |
 | Structured-output constrained proposals | works (verified via fake client) |
 | `missing_context` flag in the wire schema | works (verified via fake client) |
@@ -154,7 +170,7 @@ Once the package is installed, `cloakagent ...` works in place of
 | Attacker origin for injection testing | works |
 | Scripted suite + baseline comparison | works |
 | Metrics: exposure, context reduction, latency, denials, approvals | works |
-| Unscripted live suite, page-verified success | works (not yet run live) |
+| Unscripted live suite, page-verified success | works (run live with a 3B local model) |
 | Reference solvers over `SanitizedContext` | works (`eval/reference.py`) |
 | Sufficiency sweep: strategy × top-k, missing-context count | works (`eval sufficiency`) |
 | Cost estimation with upper bound | works |
@@ -167,7 +183,7 @@ Everything in the deterministic path, end to end, against a real browser:
 
 - **Zero exposure.** 242 planted values reach the baseline; 0 reach any
   protected configuration. Counted, not estimated.
-- **47.6% context reduction** for the default `task_relevant_text`, at equal
+- **48.2% context reduction** for the default `task_relevant_text`, at equal
   task success (7/8 both; the miss is the injection task, which is meant to end
   in a refusal).
 - **~3 ms privacy overhead** per step with OCR off.
@@ -201,7 +217,7 @@ Everything in the deterministic path, end to end, against a real browser:
 
 | Gap | Why it matters |
 |---|---|
-| **No live model run.** `eval live` is built and tested but has never called an API — no credentials on this machine. | The second central claim ("a real model can act on minimized context") rests only on reference solutions, which are weaker evidence. |
+| **No live run on a capable model.** Only a 3B local model has completed the suite (0/6 tasks, 0 exposure). | The second central claim ("a real model can act on minimized context") rests only on reference solutions, which are weaker evidence. |
 | **NER layer cannot run on this machine.** Importing spaCy fails: Windows Application Control blocks its compiled extensions (`phrasematcher`, `ner`). Downloading the model would not help. | Names, orgs, and locations are currently undetected. Recall on person-name PII is effectively zero. Needs another machine, or an allow-rule for the venv. |
 | **`withheld_visual_items` has a small residual overcount.** It counts OCR findings absent from the page's text (exact match on letters and digits; approximate match for long mixed tokens OCR tends to corrupt). A full `--ocr` run reports 5: the 3 genuinely pixel-only values on `/scan`, plus 2 OCR misreads of values that are also in the DOM (a PAN with one digit misread, a truncated key at 79% similarity). Before the fix it reported 216. | The error is deliberately an overcount, so the model is never told less was withheld than really was. Purely numeric identifiers are matched exactly by design: one digit off is a different card. |
 | **OCR adds no exposure reduction, by design.** Egress is text-only, so pixels never cross; exposure is 242 → 0 with or without `--ocr`. | OCR's benefit here is awareness (the model can be told something was withheld), not protection. It becomes protective only if screenshots are ever sent. |
@@ -218,7 +234,8 @@ Everything in the deterministic path, end to end, against a real browser:
 
 ## Next steps, in the order I would do them
 
-1. **Run `eval live`.** One command, ~$1.08 upper bound, closes the single
+1. **Run `eval live` with a capable model.** Needs an API key; one command,
+   ~$1.08 upper bound, closes the single
    largest gap in the project. The live run now also reports missing-context
    flags, so a model failing for lack of context is distinguishable from one
    failing for other reasons.

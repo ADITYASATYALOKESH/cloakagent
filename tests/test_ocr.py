@@ -300,6 +300,21 @@ class TestOcrDoesNotChangeExposure:
         assert report.withheld_visual_items > 0
         assert report.ocr_detections > 0
 
+    def test_a_slow_image_is_still_read(self, tmp_path, monkeypatch) -> None:
+        """The screenshot used to be taken before a slow image had loaded."""
+        import time
+
+        from cloakagent.eval import fixtures
+
+        real, content_type = fixtures.ASSETS["/document.png"]
+
+        def slow() -> bytes:
+            time.sleep(0.8)
+            return real()
+
+        monkeypatch.setitem(fixtures.ASSETS, "/document.png", (slow, content_type))
+        assert self._run(tmp_path, enable_ocr=True).withheld_visual_items > 0
+
     def test_on_screen_values_already_in_the_dom_are_not_withheld(
         self, tmp_path
     ) -> None:
