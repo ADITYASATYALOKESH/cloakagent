@@ -245,6 +245,11 @@ class CloakSession:
         ]
         if decision.disposition == "deny":
             lines.append(f"Denied by local policy: {decision.reason}")
+        elif outcome.endswith("declined by user") and decision.always_ask:
+            lines.append(
+                f"Not done: {decision.reason} A saved credential is not entered "
+                "there without asking the user each time, and grants do not cover it."
+            )
         elif outcome.endswith("declined by user"):
             lines.append(
                 "Needs approval, and no grant covers it. Ask the user to run: "

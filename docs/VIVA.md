@@ -95,7 +95,9 @@ logs, reports and an encrypted secret store.
   show a saved password back, 5 still got through (capitals, line breaks, URL
   encoding). Those are fixed too. Next we played a hostile model and found it
   could open `file://` addresses and read local files without approval; now
-  only web addresses open. The lesson: 0 leaks on our tests means 0 on
+  only web addresses open. It could also get a saved password posted in a
+  public comment box on the *trusted* site if the user had remembered an
+  approval; now that is asked about every time. The lesson: 0 leaks on our tests means 0 on
   the paths our tests take.
 - The first baseline was still cloaked, so "0 vs 0" looked like a pass.
 - The injection page was on the allowlist, so the defence never fired.

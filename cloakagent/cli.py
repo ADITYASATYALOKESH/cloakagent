@@ -23,6 +23,13 @@ report_app = typer.Typer(help="Read change reports back.")
 app.add_typer(report_app, name="report")
 
 
+def _plain(text: str) -> str:
+    """Model-supplied text, made safe to print: no control codes, no markup."""
+    from rich.markup import escape
+
+    return escape("".join(c if c.isprintable() else " " for c in text))
+
+
 def _echo(message: str, *, style: str = "") -> None:
     try:
         from rich.console import Console
@@ -139,7 +146,7 @@ def run(
         report_dir=report_dir,
         profile=profile,
         secrets=secrets or None,
-        on_progress=None if quiet else (lambda line: _echo(line, style="dim")),
+        on_progress=None if quiet else (lambda line: _echo(_plain(line), style="dim")),
     )
     agent.approval = RememberingApproval(ConsoleApproval(agent.vault), GrantStore())
 
@@ -167,7 +174,8 @@ def run(
 
     _echo("")
     _echo(
-        f"{'Completed' if result.success else 'Did not complete'}: {result.reason}",
+        f"{'Completed' if result.success else 'Did not complete'}: "
+        f"{_plain(' '.join(result.reason.split()))}",
         style="green" if result.success else "red",
     )
     _echo(f"Steps: {result.steps}   Audit: {audit}")

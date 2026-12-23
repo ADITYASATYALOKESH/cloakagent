@@ -45,6 +45,13 @@ contact details — the user's own and other people's.
    browser wrapper, so a steered model cannot read the user's disk. It *can*
    still open any http(s) address without approval, including hosts off the
    allowlist and on the local network.
+9. **A remembered approval covers credential fields only.** Restoring a
+   credential into any other field, such as a comment box, asks every time and
+   names the field. "Credential field" is judged from the page's own markup, so
+   a trusted site that mislabels a field, or posts its form elsewhere, is not
+   caught.
+10. **Model-written text cannot forge the approval prompt.** It is shown on one
+    line, with control codes and markup removed.
 
 ## What is *not* protected (out of scope, stated so nobody assumes otherwise)
 

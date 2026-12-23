@@ -14,6 +14,7 @@ from cloakagent.core.types import (
     PolicyDecision,
     RiskTier,
     SensitiveCategory,
+    one_line,
 )
 from cloakagent.privacy.vault import Vault
 
@@ -112,7 +113,7 @@ class ConsoleApproval:
         self._render(proposal, decision, origin)
         # Destructive actions are asked about every time; never offer to
         # remember them.
-        rememberable = self.offer_remember and decision.tier in (
+        rememberable = self.offer_remember and not decision.always_ask and decision.tier in (
             RiskTier.WRITE, RiskTier.SENSITIVE, RiskTier.EGRESS
         )
         question = (
@@ -140,28 +141,36 @@ class ConsoleApproval:
         categories = self._categories(proposal)
         try:
             from rich.console import Console
+            from rich.markup import escape
             from rich.panel import Panel
+
+            def safe(text: str) -> str:
+                # Page and model text: one line, no control codes, no markup.
+                return escape(one_line(text))
 
             console = Console()
             lines = [
-                f"[bold]Action[/bold]    {proposal.describe()}",
-                f"[bold]Origin[/bold]    {origin or '(unknown)'}",
+                f"[bold]Action[/bold]    {safe(proposal.describe())}",
+                f"[bold]Origin[/bold]    {safe(origin) or '(unknown)'}",
                 f"[bold]Risk[/bold]      {decision.tier}",
-                f"[bold]Reason[/bold]    {decision.reason}",
+                f"[bold]Reason[/bold]    {safe(decision.reason)}",
             ]
+            if decision.target:
+                lines.insert(1, f"[bold]Into[/bold]      {safe(decision.target)}")
             if categories:
                 lines.append(
                     f"[bold]Protected[/bold] {', '.join(categories)} "
                     f"[dim](values stay local and are not shown)[/dim]"
                 )
             if proposal.reasoning:
-                lines.append(f"[bold]Model[/bold]     {proposal.reasoning}")
+                lines.append(f"[bold]Model[/bold]     {safe(proposal.reasoning)}")
             console.print(
                 Panel("\n".join(lines), title="Approval required", border_style="yellow")
             )
         except ImportError:  # pragma: no cover
             print("\n--- Approval required ---")
             print(f"  Action:    {proposal.describe()}")
+            print(f"  Into:      {one_line(decision.target)}")
             print(f"  Origin:    {origin or '(unknown)'}")
             print(f"  Risk:      {decision.tier}")
             print(f"  Reason:    {decision.reason}")

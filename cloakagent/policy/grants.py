@@ -148,14 +148,17 @@ class RememberingApproval:
         self, proposal: ActionProposal, decision: PolicyDecision, origin: str
     ) -> bool:
         self.calls += 1
-        if self.grants.covers(origin, decision.tier):
+        if not decision.always_ask and self.grants.covers(origin, decision.tier):
             self.last_source = "grant"
             return True
 
         self.last_source = "prompt"
         granted = self.inner.request(proposal, decision, origin)
         scope = getattr(self.inner, "last_scope", "once")
-        if granted and origin and decision.tier in REMEMBERABLE_TIERS:
+        if (
+            granted and origin and not decision.always_ask
+            and decision.tier in REMEMBERABLE_TIERS
+        ):
             if scope == "session":
                 self.grants.add(origin, decision.tier)
             elif scope == "day":

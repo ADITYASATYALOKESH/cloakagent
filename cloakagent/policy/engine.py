@@ -11,6 +11,7 @@ from cloakagent.core.types import (
     ActionProposal,
     ActionType,
     Disposition,
+    ManifestElement,
     PolicyDecision,
     RiskTier,
     SanitizedContext,
@@ -86,12 +87,21 @@ class PolicyEngine:
 
     @staticmethod
     def _label_for(proposal: ActionProposal, context: SanitizedContext) -> str:
+        element = PolicyEngine._element_for(proposal, context)
+        return element.name if element is not None else ""
+
+    @staticmethod
+    def _element_for(
+        proposal: ActionProposal, context: SanitizedContext
+    ) -> ManifestElement | None:
         if not proposal.ref:
-            return ""
-        for el in context.elements:
-            if el.ref == proposal.ref:
-                return el.name or ""
-        return ""
+            return None
+        return next((el for el in context.elements if el.ref == proposal.ref), None)
+
+    @classmethod
+    def _target_for(cls, proposal: ActionProposal, context: SanitizedContext) -> str:
+        element = cls._element_for(proposal, context)
+        return f'{element.role} "{element.name}"' if element is not None else ""
 
     # -- validation -------------------------------------------------------- #
 
@@ -107,9 +117,14 @@ class PolicyEngine:
             or self._check_blocked_origin(tier, origin)
             or self._check_credential_origin(proposal, tier, origin)
             or self._check_allowed_origin(tier, origin)
+            or self._check_credential_field(proposal, tier, context)
             or self._check_new_origin(tier, origin)
             or self._check_tier(tier)
         )
+
+        target = self._target_for(proposal, context)
+        if target:
+            decision = decision.model_copy(update={"target": target})
 
         if decision.disposition is Disposition.DENY:
             self.denied.append(decision)
@@ -194,6 +209,36 @@ class PolicyEngine:
                 rule="unlisted_origin",
             )
         return None
+
+    def _check_credential_field(
+        self, proposal: ActionProposal, tier: RiskTier, context: SanitizedContext
+    ) -> PolicyDecision | None:
+        """A credential headed for an ordinary field is always asked about.
+
+        The origin rules cannot help when the injected text sits on the trusted
+        site itself: a forum post asking for the password in a public reply. A
+        grant means "fill my password here", not "in any box on this site".
+        """
+        if tier is not RiskTier.EGRESS:
+            return None
+        if self.policy.disposition_for(tier) is Disposition.DENY:
+            return None  # the stricter answer stands
+        element = self._element_for(proposal, context)
+        if element is not None and (
+            element.input_type == "password"
+            or (
+                element.structurally_sensitive
+                and element.input_type not in {"email", "tel", "search", "url"}
+            )
+        ):
+            return None
+        return PolicyDecision(
+            disposition=Disposition.REQUIRE_APPROVAL,
+            tier=tier,
+            reason="This field is not a password or credential field.",
+            rule="credential_in_ordinary_field",
+            always_ask=True,
+        )
 
     def _check_new_origin(self, tier: RiskTier, origin: str) -> PolicyDecision | None:
         if not self.policy.require_approval_for_first_action_on_new_origin:

@@ -364,6 +364,15 @@ class ActionType(StrEnum):
     ABORT = "abort"
 
 
+def one_line(text: str) -> str:
+    """`text` on one line with control and invisible formatting characters removed.
+
+    Model- and page-supplied text is shown to the user when asking for approval;
+    a line break or escape sequence in it could forge or erase what they read.
+    """
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
 class ActionProposal(BaseModel):
     """An action the model proposes.
 
@@ -399,11 +408,11 @@ class ActionProposal(BaseModel):
         """
         bits = [str(self.action)]
         if self.ref:
-            bits.append(self.ref)
+            bits.append(one_line(self.ref))
         if self.value:
             bits.append(f"{self.value!r}")
         if self.url:
-            bits.append(self.url)
+            bits.append(one_line(self.url))
         return " ".join(bits)
 
 
@@ -433,6 +442,10 @@ class PolicyDecision(BaseModel):
     tier: RiskTier
     reason: str
     rule: str | None = None
+    target: str = ""
+    """The element acted on, as the model saw it (cloaked): shown when asking."""
+    always_ask: bool = False
+    """A remembered grant must not answer this one."""
 
     @property
     def permitted(self) -> bool:
