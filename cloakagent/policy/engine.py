@@ -34,6 +34,10 @@ _BASE_TIER: dict[ActionType, RiskTier] = {
     ActionType.UPLOAD: RiskTier.SENSITIVE,
 }
 
+# The only verbs that put a proposal's `value` into the page. A model may attach
+# a placeholder to a click, but nothing is restored.
+_ENTERS_VALUE = frozenset({ActionType.TYPE, ActionType.SELECT})
+
 # Element-label vocabulary that marks a click as destructive. Clicking is
 # ordinarily a WRITE, but "Delete account" is not an ordinary click, and the
 # only signal available is the label the model was shown.
@@ -219,7 +223,7 @@ class PolicyEngine:
         site itself: a forum post asking for the password in a public reply. A
         grant means "fill my password here", not "in any box on this site".
         """
-        if tier is not RiskTier.EGRESS:
+        if tier is not RiskTier.EGRESS or proposal.action not in _ENTERS_VALUE:
             return None
         if self.policy.disposition_for(tier) is Disposition.DENY:
             return None  # the stricter answer stands

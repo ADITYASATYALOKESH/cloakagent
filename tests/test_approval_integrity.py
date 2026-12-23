@@ -35,13 +35,15 @@ FIELDS = {
 }
 
 
-def decide(field: str, policy: Policy | None = None):
+def decide(
+    field: str, policy: Policy | None = None, action: ActionType = ActionType.TYPE
+):
     vault = Vault(allowed_origins={HOST})
     vault.store("correct horse battery", SensitiveCategory.PASSWORD, seeded=True)
     policy = policy or Policy(
         allowed_origins=[HOST], require_approval_for_first_action_on_new_origin=False
     )
-    proposal = ActionProposal(action=ActionType.TYPE, ref="e1", value="[PASSWORD_1]")
+    proposal = ActionProposal(action=action, ref="e1", value="[PASSWORD_1]")
     context = SanitizedContext.model_construct(
         url_host=HOST, elements=[ManifestElement(ref="e1", role="textbox", **FIELDS[field])]
     )
@@ -64,6 +66,11 @@ def test_a_grant_covers_credential_fields_only(tmp_path, field: str, covered: bo
     proposal, decision = decide(field)
     assert decision.disposition is Disposition.REQUIRE_APPROVAL
     assert RememberingApproval(AutoDeny(), grants).request(proposal, decision, HOST) is covered
+
+
+def test_a_click_carrying_a_placeholder_is_not_a_misdirected_password() -> None:
+    assert decide("comment", action=ActionType.CLICK)[1].always_ask is False
+    assert decide("comment", action=ActionType.SELECT)[1].always_ask is True
 
 
 def test_a_policy_that_denies_egress_still_denies() -> None:
