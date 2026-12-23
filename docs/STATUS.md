@@ -3,7 +3,7 @@
 Last updated 2026-12-23. Kept current so the project's state is readable without
 reconstructing it from commits.
 
-- **Tests:** 540 passing (~1.5 min; 473 without Playwright), ruff clean
+- **Tests:** 541 passing (~1.5 min; 473 without Playwright), ruff clean
 - **Baseline:** tag `v0-prototype`; numbers archived in `docs/baseline/`
 
 ## Since v0 (implementation plan phases 0-7)
@@ -11,7 +11,7 @@ reconstructing it from commits.
 | Phase | State |
 |---|---|
 | 0 Baseline and threat model | done: `v0-prototype` tag, `docs/THREAT_MODEL.md` |
-| 1 Real-model evidence | **partly done.** Local `llama3.2:3b` run: 0/6 tasks, 0 values sent, injection blocked. A stronger model is still needed. `eval live` writes a per-task results table; `--backend reference` rehearses offline. The Claude run needs an API key |
+| 1 Real-model evidence | **partly done.** Local `llama3.2:3b` run: 0/6 tasks, 0 values sent, injection blocked. `qwen3:4b` run stopped after 2 finished tasks, not scored. A stronger model is still needed. `eval live` writes a per-task results table; `--backend reference` rehearses offline. The Claude run needs an API key |
 | 2 Secret lifecycle | done: `cloakagent vault`, origin-bound secrets, `EGRESS: allow` refused |
 | 3 One-command protected run | done: per-step progress, end summary, policy templates, `cloakagent demo` |
 | 4 Policy and audit usability | done: session/24 h grants, `cloakagent report list/show/html`, `docs/POLICY.md` |
@@ -184,7 +184,7 @@ Everything in the deterministic path, end to end, against a real browser:
 
 - **Zero exposure.** 242 planted values reach the baseline; 0 reach any
   protected configuration. Counted, not estimated.
-- **47.6% context reduction** for the default `task_relevant_text`, at equal
+- **48.2% context reduction** for the default `task_relevant_text`, at equal
   task success (7/8 both; the miss is the injection task, which is meant to end
   in a refusal).
 - **~3 ms privacy overhead** per step with OCR off.

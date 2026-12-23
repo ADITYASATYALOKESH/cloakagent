@@ -10,7 +10,7 @@ key and can be swapped for the MCP segment or the rehearsal.
 | 1 | Sign in to the college portal | Placeholder round-trip, approval, origin binding | `cloakagent demo` |
 | 2 | Hostile page asks for the password | Injection refused by policy *and* vault | `cloakagent demo` (part 3) |
 | 3 | Seven real-page patterns | Shadow DOM, SPA, iframe, icon buttons, hidden text, split values | `cloakagent eval smoke` |
-| 4 | Six unscripted tasks under a real model | Sanitized context is enough to act on | `cloakagent eval live` |
+| 4 | Six unscripted tasks under a real model | Whether sanitized context is enough to act on (not yet shown) | `cloakagent eval live` |
 | 5 | Another agent drives the browser | MCP integration, grants | `cloakagent mcp` |
 
 ## Before recording
@@ -79,7 +79,8 @@ cloakagent eval live --backend reference
 ```
 
 Show `eval/live/live-task_relevant_text-summary.md`, the table that goes in
-the report.
+the report. The rehearsal writes to `eval/live-reference/`, so it never replaces
+a real run.
 
 ## 5. Real pages are messy (1.5 min)
 

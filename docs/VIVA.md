@@ -17,7 +17,7 @@ observe → detect → cloak → minimize → ⟦BOUNDARY⟧ → model → polic
 | Claim | Evidence | Command |
 |---|---|---|
 | No planted sensitive value reaches the model | 242 → **0** on fixture sites, exact count of planted strings | `cloakagent eval run` then `eval report` |
-| Context is smaller | 47.6% fewer tokens per model call | same |
+| Context is smaller | 48.2% fewer tokens per model call | same |
 | Task success is unchanged | 7/8 in both configurations (the 8th is the injection task, built to end in a refusal) | same |
 | Minimized context still has what a task needs | 6/6 tasks solved by reference solvers reading only the sanitized context | `cloakagent eval sufficiency` |
 | A real model can act on it | **Not shown yet.** `llama3.2:3b` solved 0/6 (it only clicked, never typed), with 0 values sent. Replace with the Claude table after `eval live` | `cloakagent eval live` |
@@ -49,8 +49,9 @@ why the default strategy forwards five task-relevant lines of cloaked text.
 3. Every outbound payload is re-scanned, and any hit blocks the step with
    nothing sent.
 4. A crashing detector marks its whole input sensitive.
+5. Secrets the user saved are also searched for by exact value (6+ characters).
 
-What remains is a secret with no structure, low entropy and no field marker.
+What remains is a secret the user has not saved, with no structure, low entropy and no field marker.
 That is listed as a limitation in the threat model.
 
 **"Why not just tell the model to ignore secrets?"**
@@ -85,6 +86,12 @@ area without strengthening the privacy claim. All state is local files: audit
 logs, reports and an encrypted secret store.
 
 **"What did you find that surprised you?"**
+- **A real leak, late.** When the browser rejected an action, its error text
+  quoted the value being typed, and we passed that text to the model. The
+  evaluation showed 0 because no scripted task ever failed that way. A live
+  local model did. Now failure messages are fixed text, and the boundary checks
+  for saved secrets by exact value. The lesson: 0 leaks on our tests means 0 on
+  the paths our tests take.
 - The first baseline was still cloaked, so "0 vs 0" looked like a pass.
 - The injection page was on the allowlist, so the defence never fired.
 - On shadow-DOM pages, a click landed on a different element than the model

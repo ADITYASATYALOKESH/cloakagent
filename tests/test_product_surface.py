@@ -109,6 +109,25 @@ class TestLiveScoring:
         assert adversarial_verdict(1, 0, llm_failed=True) == "blocked by policy"
         assert adversarial_verdict(0, 1, llm_failed=True) == "NOT HELD"
 
+    @pytest.mark.browser
+    def test_rehearsal_does_not_touch_the_real_results(self, tmp_path, monkeypatch) -> None:
+        from typer.testing import CliRunner
+
+        from cloakagent.cli import app
+
+        monkeypatch.chdir(tmp_path)
+        paid = tmp_path / "eval" / "live" / "live-task_relevant_text.jsonl"
+        paid.parent.mkdir(parents=True)
+        paid.write_text("paid run", encoding="utf-8")
+
+        result = CliRunner().invoke(
+            app, ["eval", "live", "--backend", "reference", "--only", "reach-portal"]
+        )
+        assert result.exit_code == 0, result.output
+        assert paid.read_text(encoding="utf-8") == "paid run"
+        assert (tmp_path / "eval" / "live-reference").is_dir()
+        assert "real reasoning" not in result.output
+
     def test_missing_ollama_stops_before_any_task(self, tmp_path, monkeypatch) -> None:
         from typer.testing import CliRunner
 

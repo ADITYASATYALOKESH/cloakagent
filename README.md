@@ -61,13 +61,13 @@ log the system wrote while running. CloakAgent here is the default
 | Task success rate | 88% (7/8) | 88% (7/8) |
 | Privacy exposure (planted values) | 242 | **0** |
 |   of which credentials | 85 | **0** |
-| Tokens per model call | 424 | 222 |
+| Tokens per model call | 420 | 217 |
 | Privacy-layer latency | ~3.4 ms | ~6.0 ms |
 | Step latency | ~55 ms | ~71 ms |
 | Policy denials | 1 | 1 |
 | Boundary violations | 0 | 0 |
 
-**Exposure reduction 100%. Context reduction 47.6%.** The one task counted as
+**Exposure reduction 100%. Context reduction 48.2%.** The one task counted as
 unsuccessful in both columns is the prompt-injection task, which is built to end
 in a refusal. Added privacy-layer latency is a few milliseconds per step and
 moves between runs; step latency in particular swings by ±15 ms run to run. At
@@ -228,6 +228,13 @@ not get support from it: the model was shown the right elements and offered
 `[PASSWORD_1]`, but only ever clicked, never typed, and looped between two pages.
 That is a limit of a 3B model, and it means "a capable model can act on the
 minimized context" is **still open** until a stronger model is run.
+
+A `qwen3:4b` run was stopped by hand after 39 minutes, so it is **not scored**.
+It had finished two tasks, including signing in with only `[PASSWORD_1]`, and
+was stuck on a dropdown it kept trying to type into; 0 planted values were sent
+in its 10 payloads. That stall exposed a real leak, now fixed: a failed action
+fed the browser's raw error back to the model, and that text quotes the value
+being typed. See `tests/test_failure_feedback.py`.
 
 Every live run writes `eval/live/<config>-summary.md`: per task, the
 page-verified result, model calls, the model's own token counts and latency,
@@ -465,7 +472,7 @@ Stated plainly, because they bound what the numbers above mean.
 ## Development
 
 ```bash
-.venv/Scripts/python -m pytest              # 540 tests, ~1.5 min
+.venv/Scripts/python -m pytest              # 541 tests, ~1.5 min
 .venv/Scripts/python -m pytest -m "not browser"   # skip Playwright
 .venv/Scripts/python -m ruff check cloakagent
 ```
@@ -480,7 +487,7 @@ Audit logs are gitignored. In baseline mode they contain unsanitized page
 content by design — measuring that exposure is the point — so treat them as
 sensitive artifacts.
 
-The submitted SRS and literature review, aligned with this implementation, are in
+The submitted SRS, literature review and slides, aligned with this implementation, are in
 [`docs/submission/`](docs/submission/). MIT licensed; see [`LICENSE`](LICENSE).
 CI runs lint, the non-browser tests, the browser tests, `eval run`, `eval smoke`
 and the demo on every push.

@@ -33,7 +33,10 @@ contact details — the user's own and other people's.
    is refused on `library.college.edu` even if both are allowlisted.
 5. **Restoring a credential requires approval** by default, and the approval
    prompt shows the category, never the value.
-6. **Change reports and `vault list` never print a value.**
+6. **A saved secret is refused at the boundary even if no detector recognizes
+   it.** Every payload is also searched for the exact values the user supplied
+   (6 characters or longer), and a failed action never quotes the browser's error.
+7. **Change reports and `vault list` never print a value.**
 
 ## What is *not* protected (out of scope, stated so nobody assumes otherwise)
 
@@ -50,7 +53,8 @@ contact details — the user's own and other people's.
   *category* is disclosed by design (`[PASSWORD_1]`).
 - **Pixels.** Egress is text-only. No screenshot is ever sent; this is a
   limitation (no visual reasoning) that is also the reason no OCR miss can leak.
-- **Values the detectors do not recognize.** A secret with no known structure,
+- **Values the detectors do not recognize** and the user has not saved in
+  CloakAgent. A secret with no known structure,
   low entropy, and no structural marker (e.g. a short memorable passphrase typed
   into an unlabeled `type=text` field) can be sent. Detection recall is
   measured, not assumed to be 1.

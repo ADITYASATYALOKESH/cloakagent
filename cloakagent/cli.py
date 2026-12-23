@@ -601,8 +601,11 @@ def eval_report(
 
 @eval_app.command("live")
 def eval_live(
-    results: Path = typer.Option(
-        Path("eval/live"), "--results", help="Directory for audit logs."
+    results: Path | None = typer.Option(
+        None,
+        "--results",
+        help="Directory for audit logs. Default: eval/live, or eval/live-<backend> "
+        "for other backends. A rerun replaces the previous log there.",
     ),
     backend: str = typer.Option(
         "anthropic",
@@ -636,6 +639,10 @@ def eval_live(
     This costs money. The estimate is shown first and confirmation is required.
     """
     from cloakagent.core.types import BoundaryMode
+    if results is None:
+        # A rehearsal must never replace the results of a paid run.
+        results = Path("eval/live" if backend == "anthropic" else f"eval/live-{backend}")
+
     from cloakagent.eval.harness import (
         Configuration,
         Harness,
@@ -696,7 +703,7 @@ def eval_live(
             headless=not headed,
         )
         outcome = harness.run_live(tasks=tasks, configurations=configurations)
-        _report_live(outcome, tasks)
+        _report_live(outcome, tasks, solver="reference solvers, not a model")
         _write_live_summary(
             outcome, tasks, results, model=chosen_model, strategy=strategy
         )
@@ -789,7 +796,9 @@ def _has_anthropic_credentials() -> bool:
     return any(c.exists() and any(c.rglob("*.json")) for c in candidates if str(c) != "Anthropic")
 
 
-def _report_live(outcome: dict[str, Any], tasks: list[Any]) -> None:
+def _report_live(
+    outcome: dict[str, Any], tasks: list[Any], *, solver: str = "real reasoning"
+) -> None:
     """Print per-task outcomes, then the two things the run is here to answer."""
     from cloakagent.eval.report import analyse, live_rows
 
@@ -829,7 +838,7 @@ def _report_live(outcome: dict[str, Any], tasks: list[Any]) -> None:
                 style="yellow",
             )
         _echo(
-            f"Task success under real reasoning: {succeeded}/{scored}"
+            f"Task success under {solver}: {succeeded}/{scored}"
             + (f"  ({succeeded / scored:.0%})" if scored else "")
         )
         _echo(
