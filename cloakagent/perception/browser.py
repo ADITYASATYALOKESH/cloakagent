@@ -33,6 +33,15 @@ SETTLE_JS = """
 """
 
 
+# `complete` is also true for a broken image, so one cannot stall the wait.
+IMAGES_LOADED_JS = """() => [...document.images].every(img => {
+  const r = img.getBoundingClientRect();
+  const onScreen = r.bottom >= 0 && r.right >= 0 &&
+    r.top <= innerHeight && r.left <= innerWidth;
+  return !onScreen || img.complete;
+})"""
+
+
 class BrowserObserver:
     """Observes a browser page and produces `RawObservation`.
 
@@ -142,6 +151,7 @@ class BrowserObserver:
 
         screenshot: bytes | None = None
         if self.capture_screenshots:
+            self._await_images()
             try:
                 screenshot = page.screenshot(type="png")
             except Exception:
@@ -174,6 +184,16 @@ class BrowserObserver:
             return
         with contextlib.suppress(Exception):
             self.page.evaluate(SETTLE_JS, [self.settle_ms, 3000])
+
+    def _await_images(self) -> None:
+        """Wait for on-screen images to load, capped at 3 s.
+
+        A loading image changes no DOM, so `_settle` does not see it. Without
+        this the screenshot can miss a scanned document, and OCR then reports
+        nothing sensitive on a page it never saw.
+        """
+        with contextlib.suppress(Exception):
+            self.page.wait_for_function(IMAGES_LOADED_JS, timeout=3000)
 
     # -- acting ------------------------------------------------------------ #
 
