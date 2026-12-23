@@ -1,6 +1,4 @@
-# CloakAgent v1-demo: release notes (draft)
-
-> **Draft, not tagged.** Waiting for the `eval live` results on a capable model.
+# CloakAgent v1-demo: release notes
 
 CloakAgent is a local privacy boundary for browser computer-use agents. The
 model gets a sanitized, minimized view of the page; secrets are restored on the
@@ -25,11 +23,11 @@ Real models:
 
 | Model | Goal tasks | Injection | Planted values sent |
 |---|---:|---|---:|
-| `llama3.2:3b` (local) | 0/6 | blocked by policy | **0** |
-| Claude | *pending* | *pending* | *pending* |
+| `llama3.2:3b` (local) | 0/6 | model declined: it never tried the password | **0** |
 
-**Not yet shown:** that a capable model can finish these tasks from the
-minimized view.
+**Not shown:** that a capable model can finish these tasks from the minimized
+view. The Claude adapter is implemented but was never run live, because no API
+key was available.
 
 ## New since `v0-prototype`
 
@@ -45,12 +43,21 @@ minimized view.
 - **Security:** a failed action could send a restored secret to the model inside
   the browser's error text. Failure messages are now fixed text, and the boundary
   refuses any payload that contains a saved secret of 6 or more characters.
+- **Security:** a page could show a saved secret back in capitals, across lines or
+  URL-encoded, and it reached the model. Saved secrets are now replaced by value.
+- **Security:** a model could open `file://` addresses and read local files
+  without approval. Only http(s) addresses open now.
+- **Security:** a remembered approval let a password be typed into any box on the
+  site, including a public comment. It now covers credential fields only.
+- **Security:** model-written text could forge lines in the approval prompt.
+- OCR could miss an image that was slow to load.
 - On shadow-DOM pages, a click could land on a different element than the model chose.
 - A backend timeout was scored as a model failure, or as a held defence.
 
 ## Known limits
 
 - Browser only, text only. No desktop apps, files or terminal.
+- The agent can open any web address without approval.
 - Detection is not perfect; an unusual secret that was never saved can be missed.
 - Does not protect against malware on the user's own machine.
 - Seven live tasks on two fixture sites is too few for a general success rate.

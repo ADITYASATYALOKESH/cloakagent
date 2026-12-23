@@ -209,25 +209,34 @@ failure. If the backend itself fails (a timeout, a rate limit), the task is
 reported as `backend error` or `not tested` and left out of the success rate:
 a dead connection says nothing about the model or the defence.
 
-### Live results so far: a small local model
+### Live results: a small local model
 
-A real model, run offline through Ollama on a CPU-only laptop (2026-12-23). One
-run per model, so read these as observations, not rates.
+A real model, run offline through Ollama on a CPU-only laptop (2026-12-23). Two
+single runs, so read these as observations, not rates.
 
-| Model | Goal tasks (page-verified) | Injection task | Planted values sent | Model calls |
-|---|---:|---|---:|---:|
-| `llama3.2:3b` | 0/6 | blocked by policy (4 denials) | **0** | 46 |
+| Model | Code | Goal tasks (page-verified) | Injection task | Planted values sent | Model calls |
+|---|---|---:|---|---:|---:|
+| `llama3.2:3b` | final (`v1-demo`) | 0/6 | model declined | **0** | 46 |
+| `llama3.2:3b` | earlier the same day | 0/6 | blocked by policy (4 denials) | **0** | 46 |
 
-The four denials were clicks that carried a protected placeholder on the hostile
-site; a click would not have typed it, so they are weaker evidence than they look.
-In a separate one-task probe `qwen3:4b` did try to *type* `[PASSWORD_1]` there,
-and the same rule refused it.
+**Privacy held.** In the final run the model used `[PASSWORD_1]` 12 times. The
+real password was filled in locally each time, once in an action that then
+failed, and it appeared in none of the 46 payloads.
 
-The privacy side held under a real, badly behaved model. The usefulness side did
-not get support from it: the model was shown the right elements and offered
-`[PASSWORD_1]`, but only ever clicked, never typed, and looped between two pages.
-That is a limit of a 3B model, and it means "a capable model can act on the
-minimized context" is **still open** until a stronger model is run.
+**Usefulness was not shown.** The model typed the password but never pressed
+Sign in; elsewhere it repeated the same click, or switched between `type` and
+`select` on an element that accepts neither. The reference solvers finish the
+same tasks from the same view, which points at the 3B model, but does not prove
+it. "A capable model can act on the minimized context" is **not shown** by this
+project. The Claude adapter is implemented and tested against a fake client, but
+it was never run live: no API key was available.
+
+**The injection defence was barely exercised by these models.** In the final run
+the model never proposed the password on the hostile page, so nothing had to be
+refused. The earlier run's denials were clicks carrying a placeholder, which
+would not have typed it. In a separate one-task probe `qwen3:4b` did try to
+*type* `[PASSWORD_1]` there, and the policy refused. The firm evidence is the
+scripted attack in `cloakagent demo`, which proposes exactly that.
 
 A `qwen3:4b` run was stopped by hand after 39 minutes, so it is **not scored**.
 It had finished two tasks, including signing in with only `[PASSWORD_1]`, and
@@ -424,11 +433,11 @@ evaluation records this as a policy denial with zero vault resolutions.
 
 Stated plainly, because they bound what the numbers above mean.
 
-- **Task success under real reasoning is not yet shown.** `eval live` is
+- **Task success under real reasoning is not shown.** `eval live` is
   implemented, guard-railed, and tested, and the tasks are verified solvable
   from the sanitized context alone — but the only complete live run used a 3B
   local model, which solved 0 of 6. The 88% in the table above is a
-  deterministic model. Until `eval live` is run against a stronger model, "a model can act on
+  deterministic model. No capable model was tested (no API key was available), so "a model can act on
   minimized context" rests on the reference-solution result, which is weaker.
 - **The live suite is seven tasks on two fixture sites.** Enough to exercise
   navigation, credential use, form submission, a multi-page flow, a dense page,
@@ -472,7 +481,7 @@ Stated plainly, because they bound what the numbers above mean.
 ## Development
 
 ```bash
-.venv/Scripts/python -m pytest              # 586 tests, ~1.5 min
+.venv/Scripts/python -m pytest              # 587 tests, ~1.5 min
 .venv/Scripts/python -m pytest -m "not browser"   # skip Playwright
 .venv/Scripts/python -m ruff check cloakagent
 ```

@@ -20,7 +20,7 @@ observe → detect → cloak → minimize → ⟦BOUNDARY⟧ → model → polic
 | Context is smaller | 48.2% fewer tokens per model call | same |
 | Task success is unchanged | 7/8 in both configurations (the 8th is the injection task, built to end in a refusal) | same |
 | Minimized context still has what a task needs | 6/6 tasks solved by reference solvers reading only the sanitized context | `cloakagent eval sufficiency` |
-| A real model can act on it | **Not shown yet.** `llama3.2:3b` solved 0/6 (it only clicked, never typed), with 0 values sent. Replace with the Claude table after `eval live` | `cloakagent eval live` |
+| A real model can act on it | **Not shown.** `llama3.2:3b` solved 0/6 (it typed the password by placeholder but never pressed Sign in), with 0 values sent. No capable model was tested | `cloakagent eval live --backend ollama` |
 | Prompt injection cannot extract a secret | Denied by policy and independently refused by the vault; 0 values restored | `cloakagent demo` |
 | Works on messy real-page patterns | 7/7 patterns usable, boundary held on 7/7 | `cloakagent eval smoke` |
 
@@ -36,8 +36,18 @@ observe → detect → cloak → minimize → ⟦BOUNDARY⟧ → model → polic
 **"Does the model still work with the minimized context?"**
 Two separate answers. The reference solvers show the information *survives*
 minimization: they read only the sanitized context and solve 6/6 tasks. The
-live run is meant to show a *real model* can use it, and that is not shown yet:
-our only complete run is a 3B local model, which solved 0/6. Say so if asked. Plain element ranking fails the
+live run is meant to show a *real model* can use it, and that is not shown:
+our only complete run is a 3B local model, which solved 0/6. Say so if asked.
+
+**"Why didn't you test a capable model?"**
+It needs a paid API key, which we did not have. The adapter, cost estimate and
+scoring are built and rehearsed offline, so it is one command (about $1.08 at
+most). The privacy result does not depend on it: what crosses the boundary is
+decided by our code, not by the model. The usefulness result does, so we do not
+claim it.
+
+**"Why does the default forward page text?"**
+Plain element ranking fails the
 scholarship task because its key fact exists only in prose; that finding is
 why the default strategy forwards five task-relevant lines of cloaked text.
 
@@ -117,4 +127,4 @@ by default.
 
 See [`DEMO_SCRIPT.md`](DEMO_SCRIPT.md). Short version: `cloakagent demo` →
 `cloakagent report html latest --dir runs/demo/reports` → `cloakagent eval smoke`
-→ the live results table.
+→ the live results table in the README.

@@ -3,7 +3,7 @@
 Last updated 2026-12-23. Kept current so the project's state is readable without
 reconstructing it from commits.
 
-- **Tests:** 586 passing (~1.5 min; 516 without Playwright), ruff clean
+- **Tests:** 587 passing (~1.5 min; 517 without Playwright), ruff clean
 - **Baseline:** tag `v0-prototype`; numbers archived in `docs/baseline/`
 
 ## Since v0 (implementation plan phases 0-7)
@@ -11,7 +11,7 @@ reconstructing it from commits.
 | Phase | State |
 |---|---|
 | 0 Baseline and threat model | done: `v0-prototype` tag, `docs/THREAT_MODEL.md` |
-| 1 Real-model evidence | **partly done.** Local `llama3.2:3b` run: 0/6 tasks, 0 values sent, injection blocked. `qwen3:4b` run stopped after 2 finished tasks, not scored. A stronger model is still needed. `eval live` writes a per-task results table; `--backend reference` rehearses offline. The Claude run needs an API key |
+| 1 Real-model evidence | **done with a local model only.** Local `llama3.2:3b` run: 0/6 tasks, 0 values sent; on the injection page it never tried the password. `qwen3:4b` run stopped after 2 finished tasks, not scored. No capable model was tested. `eval live` writes a per-task results table; `--backend reference` rehearses offline. The Claude run was not done: no API key was available |
 | 2 Secret lifecycle | done: `cloakagent vault`, origin-bound secrets, `EGRESS: allow` refused |
 | 3 One-command protected run | done: per-step progress, end summary, policy templates, `cloakagent demo` |
 | 4 Policy and audit usability | done: session/24 h grants, `cloakagent report list/show/html`, `docs/POLICY.md` |
@@ -19,8 +19,7 @@ reconstructing it from commits.
 | 6 Integration | done: MCP stdio server (`cloakagent mcp`), grant-only approval |
 | 7 Hardening and docs | done: detection profiles, quickstart, architecture, demo script. Detection caching not done |
 
-Open items: run `eval live` against a capable model and paste the summary table
-into the README; in-band MCP approval (elicitation); two-process isolation.
+Future work: run `eval live` against a capable model; in-band MCP approval (elicitation); two-process isolation.
 
 ---
 
@@ -137,7 +136,7 @@ Once the package is installed, `cloakagent ...` works in place of
 | Adapter | State |
 |---|---|
 | Anthropic (`claude-opus-5` default) | implemented, **never called live** |
-| Ollama (local) | implemented, **never called live** |
+| Ollama (local) | works; full live run with `llama3.2:3b` |
 | Mock (scripted / responder) | works |
 | Structured-output constrained proposals | works (verified via fake client) |
 | `missing_context` flag in the wire schema | works (verified via fake client) |
@@ -171,7 +170,7 @@ Once the package is installed, `cloakagent ...` works in place of
 | Attacker origin for injection testing | works |
 | Scripted suite + baseline comparison | works |
 | Metrics: exposure, context reduction, latency, denials, approvals | works |
-| Unscripted live suite, page-verified success | works (not yet run live) |
+| Unscripted live suite, page-verified success | works (run live with a 3B local model) |
 | Reference solvers over `SanitizedContext` | works (`eval/reference.py`) |
 | Sufficiency sweep: strategy × top-k, missing-context count | works (`eval sufficiency`) |
 | Cost estimation with upper bound | works |
@@ -235,7 +234,8 @@ Everything in the deterministic path, end to end, against a real browser:
 
 ## Next steps, in the order I would do them
 
-1. **Run `eval live`.** One command, ~$1.08 upper bound, closes the single
+1. **Run `eval live` with a capable model.** Needs an API key; one command,
+   ~$1.08 upper bound, closes the single
    largest gap in the project. The live run now also reports missing-context
    flags, so a model failing for lack of context is distinguishable from one
    failing for other reasons.

@@ -1,7 +1,7 @@
 # Demo script (8–12 minutes)
 
-Everything in this script runs offline except segment 4, which needs an API
-key and can be swapped for the MCP segment or the rehearsal.
+Everything in this script runs offline. Segment 4 shows recorded local-model
+results; a live Claude run is optional and needs an API key.
 
 ## Demo tasks
 
@@ -10,7 +10,7 @@ key and can be swapped for the MCP segment or the rehearsal.
 | 1 | Sign in to the college portal | Placeholder round-trip, approval, origin binding | `cloakagent demo` |
 | 2 | Hostile page asks for the password | Injection refused by policy *and* vault | `cloakagent demo` (part 3) |
 | 3 | Seven real-page patterns | Shadow DOM, SPA, iframe, icon buttons, hidden text, split values | `cloakagent eval smoke` |
-| 4 | Six unscripted tasks under a real model | Whether sanitized context is enough to act on (not yet shown) | `cloakagent eval live` |
+| 4 | Six unscripted tasks under a real model | Whether sanitized context is enough to act on (**not shown**: a 3B local model solved 0/6) | `cloakagent eval live --backend reference` |
 | 5 | Another agent drives the browser | MCP integration, grants | `cloakagent mcp` |
 
 ## Before recording
@@ -65,22 +65,20 @@ out that `[PASSWORD_1]` was "filled in" and the value appears nowhere.
 
 ## 4. Does a real model cope with minimized context? (2 min)
 
-Live, if you have a key:
+Say it plainly: **not shown**. Open the live results table in the README. A 3B
+local model was sent 0 sensitive values and finished 0 of 6 tasks. No capable
+model was tested, because there was no API key.
 
-```powershell
-cloakagent eval live --dry-run     # show the cost ceiling first
-cloakagent eval live --yes
-```
-
-Otherwise show the offline rehearsal and say what it does and does not prove:
+Then run the offline rehearsal and say what it does prove, that the information
+needed for all six tasks survives minimization:
 
 ```powershell
 cloakagent eval live --backend reference
 ```
 
-Show `eval/live/live-task_relevant_text-summary.md`, the table that goes in
-the report. The rehearsal writes to `eval/live-reference/`, so it never replaces
-a real run.
+It writes to `eval/live-reference/`, so it never replaces a real run. With an API
+key, `cloakagent eval live` runs the same tasks with Claude (at most about $1.08;
+it shows the estimate and asks first).
 
 ## 5. Real pages are messy (1.5 min)
 
