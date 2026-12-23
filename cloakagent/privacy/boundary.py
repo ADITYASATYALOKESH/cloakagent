@@ -84,6 +84,9 @@ class PrivacyBoundary:
         # sanitized context should contain none.
         self.allow_categories = allow_categories or set()
         self.on_egress = on_egress
+        # Exact-match check against the values the user supplied. Set by
+        # `AgentCore`, which owns the vault.
+        self.known_values: Callable[[str], list[str]] | None = None
 
         self.violation_count = 0
         self.egress_count = 0
@@ -144,7 +147,8 @@ class PrivacyBoundary:
         if failed:
             return [f"detector-failed:{name}" for name in failed]
 
-        return [
+        known = self.known_values(payload) if self.known_values is not None else []
+        return known + [
             str(d.category)
             for d in self._excluding_placeholders(detections, payload)
             if str(d.category) not in self.allow_categories

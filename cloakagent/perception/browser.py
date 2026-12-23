@@ -206,4 +206,5 @@ class BrowserObserver:
         except StaleElementRef:
             raise
         except Exception as exc:
-            raise ExecutionError(f"Could not attach {path} to {ref}: {exc}") from exc
+            # The path and the browser's message stay out: this reaches the model.
+            raise ExecutionError(f"Could not attach the file to {ref}.") from exc

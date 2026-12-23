@@ -465,7 +465,7 @@ Stated plainly, because they bound what the numbers above mean.
 ## Development
 
 ```bash
-.venv/Scripts/python -m pytest              # 533 tests, ~1.5 min
+.venv/Scripts/python -m pytest              # 540 tests, ~1.5 min
 .venv/Scripts/python -m pytest -m "not browser"   # skip Playwright
 .venv/Scripts/python -m ruff check cloakagent
 ```

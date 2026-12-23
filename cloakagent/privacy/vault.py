@@ -271,6 +271,25 @@ class Vault:
 
     # -- inspection -------------------------------------------------------- #
 
+    # Shorter values match ordinary text by coincidence.
+    MIN_EXACT_MATCH = 6
+
+    def seeded_values_in(self, text: str) -> list[str]:
+        """Categories of user-supplied values that appear verbatim in `text`.
+
+        Detectors recognise what *looks* sensitive. A passphrase of ordinary
+        words does not, but the vault knows it exactly, so the boundary can
+        still refuse it. Returns categories only, never values.
+        """
+        found = []
+        for entry in self._entries.values():
+            if not entry.seeded or entry.length < self.MIN_EXACT_MATCH:
+                continue
+            value = self._fernet.decrypt(entry.ciphertext.encode("ascii")).decode("utf-8")
+            if value in text:
+                found.append(str(entry.category))
+        return found
+
     def placeholders(self) -> list[str]:
         """Every placeholder name. Safe to include in a sanitized context.
 

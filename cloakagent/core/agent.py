@@ -104,6 +104,7 @@ class AgentCore:
         self.pipeline = pipeline
         self.vault = vault
         self.boundary = boundary
+        boundary.known_values = vault.seeded_values_in
         self.minimizer = minimizer
         self.adapter = adapter
         self.policy = policy

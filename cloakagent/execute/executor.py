@@ -48,6 +48,32 @@ class ExecutionOutcome(BaseModel):
         }
 
 
+def safe_failure(exc: Exception) -> str:
+    """Describe a failed action without quoting the browser's own error.
+
+    This text is fed back to the model and written to the audit log. Playwright
+    errors embed a call log with the literal argument -- `fill("<the password>")`
+    -- and the element's markup, so passing one through sends a restored secret
+    across the boundary. Only messages written in this codebase are quoted.
+    """
+    if isinstance(exc, ExecutionError):
+        return str(exc)
+    text = str(exc)
+    if "is not an <input>" in text:
+        return (
+            "This element does not accept typed text. If it is a combobox, use "
+            "action `select` with the option as `value`."
+        )
+    if "not a <select>" in text:
+        return "This element is not a dropdown. Use action `type` or `click`."
+    if "Timeout" in type(exc).__name__ or "Timeout" in text:
+        return (
+            "The action timed out: the element was not ready, or no option "
+            "matched the given value."
+        )
+    return f"The browser could not perform this action ({type(exc).__name__})."
+
+
 class ActionExecutor:
     """Runs validated actions against the browser."""
 
@@ -66,12 +92,16 @@ class ActionExecutor:
         # comes from this pre-authorized mapping.
         self.upload_paths = dict(upload_paths or {})
         self.retry_once = retry_once
+        # Placeholders restored for the current action, so that an action that
+        # fails after the vault released a value still says so in the audit log.
+        self._resolved: list[str] = []
 
     # -- entry point -------------------------------------------------------- #
 
     def run(self, proposal: ActionProposal) -> ExecutionOutcome:
         """Execute `proposal`, retrying once on a transient failure."""
         started = time.perf_counter()
+        self._resolved = []
         try:
             outcome = self._dispatch(proposal)
         except StaleElementRef as exc:
@@ -79,6 +109,7 @@ class ActionExecutor:
             # than act on whatever now sits at that position.
             return ExecutionOutcome(
                 ok=False, action=proposal.action, ref=proposal.ref, detail=str(exc),
+                resolved_placeholders=self._resolved,
                 duration_ms=(time.perf_counter() - started) * 1000.0,
             )
         except VaultAccessDenied as exc:
@@ -91,12 +122,16 @@ class ActionExecutor:
             )
         except Exception as exc:
             if not self.retry_once:
-                return self._failed(proposal, exc, started, retried=False)
+                return self._failed(
+                    proposal, exc, started, retried=False, resolved=self._resolved
+                )
             try:
                 outcome = self._dispatch(proposal)
                 outcome = outcome.model_copy(update={"retried": True})
             except Exception as retry_exc:
-                return self._failed(proposal, retry_exc, started, retried=True)
+                return self._failed(
+                    proposal, retry_exc, started, retried=True, resolved=self._resolved
+                )
 
         return outcome.model_copy(
             update={"duration_ms": (time.perf_counter() - started) * 1000.0}
@@ -104,13 +139,19 @@ class ActionExecutor:
 
     @staticmethod
     def _failed(
-        proposal: ActionProposal, exc: Exception, started: float, *, retried: bool
+        proposal: ActionProposal,
+        exc: Exception,
+        started: float,
+        *,
+        retried: bool,
+        resolved: list[str] | None = None,
     ) -> ExecutionOutcome:
         return ExecutionOutcome(
             ok=False,
             action=proposal.action,
             ref=proposal.ref,
-            detail=f"{type(exc).__name__}: {exc}",
+            detail=safe_failure(exc),
+            resolved_placeholders=resolved or [],
             duration_ms=(time.perf_counter() - started) * 1000.0,
             retried=retried,
         )
@@ -151,7 +192,9 @@ class ActionExecutor:
         if not placeholders:
             return text, []
         origin = self.observer.current_host()
-        return self.vault.resolve_text(text, origin), placeholders
+        value = self.vault.resolve_text(text, origin)
+        self._resolved = placeholders
+        return value, placeholders
 
     # -- handlers ---------------------------------------------------------- #
 
