@@ -35,22 +35,41 @@ class Cloaker:
     # -- text -------------------------------------------------------------- #
 
     def cloak_text(self, text: str, detections: list[Detection]) -> str:
-        """Replace each detected span in `text` with its placeholder."""
-        if not text or not detections:
+        """Replace detected spans, and any saved secret, with placeholders.
+
+        Saved secrets are found by value, so one that matches no detector is
+        still replaced. Where a detection overlaps one, the two are merged and
+        the secret's own placeholder is used, so neither leaves a fragment.
+        """
+        if not text:
             return text
 
-        eligible = [
-            d
+        spans: list[tuple[int, int, str | None, Detection | None]] = [
+            (start, end, placeholder, None)
+            for start, end, placeholder in self.vault.seeded_spans(text)
+        ]
+        spans += [
+            (d.start, d.end, None, d)
             for d in detections
             if d.confidence >= self.min_confidence and 0 <= d.start < d.end <= len(text)
         ]
-        if not eligible:
-            return text
+
+        known = any(placeholder for _, _, placeholder, _ in spans)
+        if known:
+            merged: list[tuple[int, int, str | None, Detection | None]] = []
+            for span in sorted(spans, key=lambda s: (s[0], -s[1])):
+                if merged and span[0] < merged[-1][1] and (span[2] or merged[-1][2]):
+                    last = merged[-1]
+                    merged[-1] = (last[0], max(last[1], span[1]), last[2] or span[2], None)
+                else:
+                    merged.append(span)
+            spans = merged
 
         out = text
-        for det in sorted(eligible, key=lambda d: d.start, reverse=True):
-            placeholder = self.vault.store(det.text, det.category)
-            out = out[: det.start] + placeholder + out[det.end :]
+        for start, end, placeholder, det in sorted(spans, key=lambda s: s[0], reverse=True):
+            if placeholder is None and det is not None:
+                placeholder = self.vault.store(det.text, det.category)
+            out = f"{out[:start]}{placeholder}{out[end:]}"
         return out
 
     # -- elements ---------------------------------------------------------- #

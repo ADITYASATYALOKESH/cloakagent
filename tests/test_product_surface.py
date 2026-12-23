@@ -128,6 +128,26 @@ class TestLiveScoring:
         assert (tmp_path / "eval" / "live-reference").is_dir()
         assert "real reasoning" not in result.output
 
+    def test_a_run_that_stops_early_says_nothing_was_saved(self, tmp_path, monkeypatch) -> None:
+        from typer.testing import CliRunner
+
+        from cloakagent import cli
+
+        monkeypatch.chdir(tmp_path)
+
+        def run(has_key: bool) -> str:
+            monkeypatch.setattr(cli, "_has_anthropic_credentials", lambda: has_key)
+            out = CliRunner().invoke(cli.app, ["eval", "live"], input="\n").output
+            return "".join(out.split())  # the console wraps long lines
+
+        folder = "".join(str(tmp_path / "eval" / "live").split())
+        for has_key, reason in ((False, "NoAnthropiccredentials"), (True, "Cancelled")):
+            output = run(has_key)
+            assert reason in output
+            assert "noresultsweresaved" in output
+            assert folder in output
+        assert not (tmp_path / "eval").exists()
+
     def test_missing_ollama_stops_before_any_task(self, tmp_path, monkeypatch) -> None:
         from typer.testing import CliRunner
 

@@ -101,6 +101,8 @@ claude mcp add cloakagent -- cloakagent mcp --policy policy.yaml
 
 The other agent sees only the sanitized view. Actions that need approval are
 declined until `cloakagent grants add` pre-approves one origin and tier.
+A sign-in needs two grants: `EGRESS` (fill the password) and `SENSITIVE` (press
+Sign in).
 
 ## 7. Honest limits (1 min)
 

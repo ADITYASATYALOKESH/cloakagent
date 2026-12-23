@@ -274,21 +274,50 @@ class Vault:
     # Shorter values match ordinary text by coincidence.
     MIN_EXACT_MATCH = 6
 
-    def seeded_values_in(self, text: str) -> list[str]:
-        """Categories of user-supplied values that appear verbatim in `text`.
+    @staticmethod
+    def _variant_pattern(value: str) -> re.Pattern[str]:
+        """Match `value` however a page is likely to echo it.
+
+        Ignores case, treats any run of whitespace (including line breaks and
+        non-breaking spaces) as one gap, and accepts percent- and plus-encoding.
+        """
+        from urllib.parse import quote
+
+        parts = []
+        for chunk in re.findall(r"\s+|\S", value.strip()):
+            if chunk.isspace():
+                parts.append(r"(?:\s|\+|%20|%0D|%0A|%09|%C2%A0)+")
+            else:
+                encoded = "".join(f"%{b:02X}" for b in chunk.encode("utf-8"))
+                forms = {re.escape(chunk), re.escape(encoded), re.escape(quote(chunk))}
+                parts.append(f"(?:{'|'.join(sorted(forms))})")
+        return re.compile("".join(parts), re.IGNORECASE)
+
+    def seeded_spans(self, text: str) -> list[tuple[int, int, str]]:
+        """(start, end, placeholder) wherever a user-supplied value appears.
 
         Detectors recognise what *looks* sensitive. A passphrase of ordinary
-        words does not, but the vault knows it exactly, so the boundary can
-        still refuse it. Returns categories only, never values.
+        words does not, but the vault knows it exactly. The cloaker uses this to
+        replace such values and the boundary uses it to refuse any that remain.
         """
-        found = []
+        if not text:
+            return []
+        spans = []
         for entry in self._entries.values():
             if not entry.seeded or entry.length < self.MIN_EXACT_MATCH:
                 continue
             value = self._fernet.decrypt(entry.ciphertext.encode("ascii")).decode("utf-8")
-            if value in text:
-                found.append(str(entry.category))
-        return found
+            if len(value.strip()) < self.MIN_EXACT_MATCH:
+                continue
+            spans += [
+                (m.start(), m.end(), entry.placeholder)
+                for m in self._variant_pattern(value).finditer(text)
+            ]
+        return spans
+
+    def seeded_values_in(self, text: str) -> list[str]:
+        """Categories of user-supplied values present in `text`; never values."""
+        return [str(self._entries[p].category) for _, _, p in self.seeded_spans(text)]
 
     def placeholders(self) -> list[str]:
         """Every placeholder name. Safe to include in a sanitized context.

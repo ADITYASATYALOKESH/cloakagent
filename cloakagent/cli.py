@@ -683,6 +683,11 @@ def eval_live(
         marker = "  (adversarial)" if task.adversarial else ""
         _echo(f"  {task.task_id:34} budget {task.max_steps} steps{marker}")
 
+    # Absolute, and printed before anything can stop the run: a relative path
+    # hides which folder a run started from the wrong directory wrote to.
+    _echo("")
+    _echo(f"Results folder: {results.resolve()}")
+
     if dry_run:
         _echo("")
         _echo("Dry run: nothing was sent.", style="yellow")
@@ -713,7 +718,8 @@ def eval_live(
         _echo("")
         _echo(
             "No Anthropic credentials found. Set ANTHROPIC_API_KEY, or run "
-            "`ant auth login`. Use --backend ollama to evaluate a local model.",
+            "`ant auth login`. Use --backend ollama to evaluate a local model. "
+            "Nothing was sent and no results were saved.",
             style="red",
         )
         raise typer.Exit(code=1)
@@ -721,7 +727,7 @@ def eval_live(
     if not yes:
         _echo("")
         if not typer.confirm("Send these requests to the live model?", default=False):
-            _echo("Cancelled; nothing was sent.", style="yellow")
+            _echo("Cancelled; nothing was sent and no results were saved.", style="yellow")
             return
 
     adapter_kwargs: dict[str, Any] = {"effort": effort} if backend == "anthropic" else {}
@@ -772,7 +778,7 @@ def _write_live_summary(
         md.with_suffix(".json").write_text(
             json.dumps([r.model_dump() for r in rows], indent=2), encoding="utf-8"
         )
-        _echo(f"Results table: {md}")
+        _echo(f"Results table: {md.resolve()}")
 
 
 def _has_anthropic_credentials() -> bool:

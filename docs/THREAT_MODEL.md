@@ -33,9 +33,12 @@ contact details — the user's own and other people's.
    is refused on `library.college.edu` even if both are allowlisted.
 5. **Restoring a credential requires approval** by default, and the approval
    prompt shows the category, never the value.
-6. **A saved secret is refused at the boundary even if no detector recognizes
-   it.** Every payload is also searched for the exact values the user supplied
-   (6 characters or longer), and a failed action never quotes the browser's error.
+6. **A saved secret is replaced even if no detector recognizes it, and refused
+   at the boundary if it remains.** Pages and payloads are searched for the
+   values the user supplied (6 characters or longer), ignoring case and spacing
+   and including URL-encoded forms. A failed action never quotes the browser's
+   error. Other transformations (base64, reversed, one character per line,
+   partly masked) are **not** recognized.
 7. **Change reports and `vault list` never print a value.**
 
 ## What is *not* protected (out of scope, stated so nobody assumes otherwise)

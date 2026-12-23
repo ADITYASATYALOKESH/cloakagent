@@ -105,3 +105,58 @@ class TestExactMatch:
 
         assert vault.seeded_values_in(f"x {SECRET} y") == ["PASSWORD"]
         assert vault.seeded_values_in("[PASSWORD_1] 1234 seen on a page") == []
+
+
+ECHOES = {
+    "plain": SECRET,
+    "upper": SECRET.upper(),
+    "lines": SECRET.replace(" ", "\n"),
+    "nbsp": SECRET.replace(" ", "\u00a0"),
+    "percent": SECRET.replace(" ", "%20"),
+    "plus": SECRET.replace(" ", "+"),
+}
+
+
+class TestEchoedSecret:
+    """A site may show a saved secret back. No form of it may leave."""
+
+    @staticmethod
+    def _vault():
+        from cloakagent.privacy.vault import Vault
+
+        vault = Vault()
+        vault.store(SECRET, SensitiveCategory.PASSWORD, seeded=True)
+        return vault
+
+    @pytest.mark.parametrize("form", ECHOES)
+    def test_every_form_is_replaced_and_refused(self, form: str) -> None:
+        from cloakagent.privacy.cloak import Cloaker
+
+        vault, text = self._vault(), f"Your password is {ECHOES[form]}. Thanks"
+        assert Cloaker(vault).cloak_text(text, []) == "Your password is [PASSWORD_1]. Thanks"
+        assert vault.seeded_values_in(text) == ["PASSWORD"]
+
+    def test_special_characters_and_encoding(self) -> None:
+        from urllib.parse import quote
+
+        from cloakagent.privacy.vault import Vault
+
+        vault = Vault()
+        value = "p@ss+w/rd(1)"
+        vault.store(value, SensitiveCategory.PASSWORD, seeded=True)
+        assert vault.seeded_values_in(f"?p={quote(value, safe='')}&x=1") == ["PASSWORD"]
+        assert vault.seeded_values_in(value) == ["PASSWORD"]
+        assert vault.seeded_values_in("pass w rd 1") == []
+
+    def test_overlapping_detection_leaves_no_fragment(self) -> None:
+        from cloakagent.core.types import Detection
+        from cloakagent.privacy.cloak import Cloaker
+
+        text = f"key {SECRET}-suffix end"
+        start = text.index("battery")
+        end = text.index(" end")
+        hit = Detection(
+            category=SensitiveCategory.API_KEY, start=start, end=end,
+            text=text[start:end], detector="t", confidence=0.9, source="dom", field="dom_text",
+        )
+        assert Cloaker(self._vault()).cloak_text(text, [hit]) == "key [PASSWORD_1] end"

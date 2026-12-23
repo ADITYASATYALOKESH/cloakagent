@@ -49,7 +49,8 @@ why the default strategy forwards five task-relevant lines of cloaked text.
 3. Every outbound payload is re-scanned, and any hit blocks the step with
    nothing sent.
 4. A crashing detector marks its whole input sensitive.
-5. Secrets the user saved are also searched for by exact value (6+ characters).
+5. Secrets the user saved (6+ characters) are also searched for by value, in any
+   case, spacing or URL encoding, and replaced.
 
 What remains is a secret the user has not saved, with no structure, low entropy and no field marker.
 That is listed as a limitation in the threat model.
@@ -90,7 +91,9 @@ logs, reports and an encrypted secret store.
   quoted the value being typed, and we passed that text to the model. The
   evaluation showed 0 because no scripted task ever failed that way. A live
   local model did. Now failure messages are fixed text, and the boundary checks
-  for saved secrets by exact value. The lesson: 0 leaks on our tests means 0 on
+  for saved secrets by value. We then attacked that fix: of 13 ways a page can
+  show a saved password back, 5 still got through (capitals, line breaks, URL
+  encoding). Those are fixed too. The lesson: 0 leaks on our tests means 0 on
   the paths our tests take.
 - The first baseline was still cloaked, so "0 vs 0" looked like a pass.
 - The injection page was on the allowlist, so the defence never fired.
