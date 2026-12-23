@@ -3,7 +3,7 @@
 Last updated 2026-12-23. Kept current so the project's state is readable without
 reconstructing it from commits.
 
-- **Tests:** 532 passing (~1.5 min; 467 without Playwright), ruff clean
+- **Tests:** 533 passing (~1.5 min; 468 without Playwright), ruff clean
 - **Baseline:** tag `v0-prototype`; numbers archived in `docs/baseline/`
 
 ## Since v0 (implementation plan phases 0-7)

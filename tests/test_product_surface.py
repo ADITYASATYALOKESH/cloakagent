@@ -109,6 +109,20 @@ class TestLiveScoring:
         assert adversarial_verdict(1, 0, llm_failed=True) == "blocked by policy"
         assert adversarial_verdict(0, 1, llm_failed=True) == "NOT HELD"
 
+    def test_missing_ollama_stops_before_any_task(self, tmp_path, monkeypatch) -> None:
+        from typer.testing import CliRunner
+
+        from cloakagent.cli import app
+        from cloakagent.llm.ollama import OllamaAdapter
+
+        monkeypatch.setattr(OllamaAdapter, "available", property(lambda self: False))
+        result = CliRunner().invoke(
+            app, ["eval", "live", "--backend", "ollama", "--results", str(tmp_path), "--yes"]
+        )
+        assert result.exit_code == 1
+        assert "ollama serve" in result.output
+        assert not list(tmp_path.glob("*.jsonl"))
+
     @pytest.mark.browser
     @pytest.mark.parametrize(
         ("answered", "goal_verdict"), [(False, "backend error"), (True, "fail")]

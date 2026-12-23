@@ -721,6 +721,16 @@ def eval_live(
     if model:
         adapter_kwargs["model"] = model
 
+    if backend == "ollama":
+        local: Any = build_adapter(backend, **adapter_kwargs)
+        if not local.available:
+            _echo(
+                f"Ollama is not answering at {local.host}, or does not have "
+                f"{local.model!r}. Start it with `ollama serve`, and check `ollama list`.",
+                style="red",
+            )
+            raise typer.Exit(code=1)
+
     # A fresh adapter per task: adapters hold no cross-task state, and building
     # one per task keeps a failure attributable to the task that caused it.
     harness = Harness(
