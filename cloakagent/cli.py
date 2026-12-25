@@ -17,6 +17,8 @@ eval_app = typer.Typer(help="Run and report the evaluation.")
 app.add_typer(eval_app, name="eval")
 vault_app = typer.Typer(help="Save, list and remove secrets, each bound to one origin.")
 app.add_typer(vault_app, name="vault")
+config_app = typer.Typer(help="Configure LLM providers (Groq, Gemini, OpenAI, Anthropic, Ollama) and encrypted API keys.")
+app.add_typer(config_app, name="config")
 grants_app = typer.Typer(help="Remembered approvals: pre-approve one origin for a while.")
 app.add_typer(grants_app, name="grants")
 report_app = typer.Typer(help="Read change reports back.")
@@ -51,7 +53,11 @@ def run(
     policy_file: Path | None = typer.Option(
         None, "--policy", help="YAML policy file. Defaults are conservative."
     ),
-    backend: str = typer.Option("anthropic", "--backend", help="anthropic | ollama"),
+    backend: str = typer.Option(
+        "anthropic",
+        "--backend",
+        help="groq | gemini | openai | openai_compat | anthropic | ollama",
+    ),
     model: str | None = typer.Option(None, "--model", help="Override the model id."),
     strategy: str = typer.Option(
         "task_relevant_text",
@@ -91,7 +97,6 @@ def run(
     """Run one task against a live page."""
     from cloakagent.core.agent import build_agent
     from cloakagent.core.errors import VaultError
-    from cloakagent.llm import build_adapter
     from cloakagent.policy.approval import ConsoleApproval
     from cloakagent.policy.grants import GrantStore, RememberingApproval
     from cloakagent.policy.rules import Policy
@@ -115,9 +120,10 @@ def run(
             style="yellow",
         )
 
-    adapter_kwargs: dict[str, Any] = {}
-    if model:
-        adapter_kwargs["model"] = model
+    from cloakagent.llm.settings import ProviderConfigStore
+
+    cfg_store = ProviderConfigStore()
+    adapter = cfg_store.build_adapter(backend=backend, model=model or None)
 
     seed: dict[Any, str] = {}
     if password:
@@ -135,7 +141,7 @@ def run(
             raise typer.Exit(code=2) from None
 
     agent = build_agent(
-        adapter=build_adapter(backend, **adapter_kwargs),
+        adapter=adapter,
         policy=policy,
         audit_path=audit,
         strategy=MinimizationStrategy(strategy),
@@ -1020,6 +1026,101 @@ def detect(
         )
     if failed:
         _echo(f"Detectors that failed (treated as sensitive): {failed}", style="yellow")
+
+
+# --------------------------------------------------------------------------- #
+# serve (Chrome extension bridge)
+# --------------------------------------------------------------------------- #
+
+
+@app.command()
+def serve(
+    host: str = typer.Option("127.0.0.1", "--host", help="Loopback interface only."),
+    port: int = typer.Option(8765, "--port", help="Local port for the extension bridge."),
+    policy_file: Path | None = typer.Option(
+        None, "--policy", help="YAML policy file (defaults to ./policy.yaml)."
+    ),
+) -> None:
+    """Start the local HTTP privacy bridge for the CloakAgent Chrome extension."""
+    from cloakagent.server.app import run_server
+
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        _echo(
+            "Refusing to bind the privacy bridge to a non-loopback address.",
+            style="red",
+        )
+        raise typer.Exit(code=2)
+    run_server(host=host, port=port, policy_path=policy_file)
+
+
+# --------------------------------------------------------------------------- #
+# config (LLM providers & encrypted API keys)
+# --------------------------------------------------------------------------- #
+
+
+@config_app.command("show")
+def config_show() -> None:
+    """List supported LLM providers and whether their API keys are configured."""
+    from cloakagent.llm.settings import ProviderConfigStore
+
+    info = ProviderConfigStore().describe_providers()
+    _echo(
+        f"Active: {info['active_backend']}  |  "
+        f"Strategy: {info['strategy']}  |  Profile: {info['profile']}",
+        style="bold",
+    )
+    for p in info["providers"]:
+        mark = "*" if p["name"] == info["active_backend"] else " "
+        key_state = (
+            f"key: {p['key_source']}" if p["key_present"] else ("no key" if p["requires_api_key"] else "not required")
+        )
+        _echo(f" {mark} {p['name']:14} {p['selected_model']:38} [{key_state}]")
+
+
+@config_app.command("set")
+def config_set(
+    backend: str = typer.Option(..., "--backend", help="groq | gemini | openai | openai_compat | anthropic | ollama"),
+    model: str | None = typer.Option(None, "--model", help="Default model id for this backend."),
+    base_url: str | None = typer.Option(None, "--base-url", help="Base URL (for openai_compat or ollama)."),
+) -> None:
+    """Select the active LLM provider and optional default model/base URL."""
+    from cloakagent.llm import SUPPORTED_BACKENDS
+    from cloakagent.llm.settings import ProviderConfigStore
+
+    chosen = backend.strip().lower()
+    if chosen not in SUPPORTED_BACKENDS or chosen == "mock":
+        _echo(f"Unknown backend {backend!r}.", style="red")
+        raise typer.Exit(code=2)
+    cfg = ProviderConfigStore().save_config(backend=chosen, model=model, base_url=base_url)
+    _echo(f"Active provider set to {cfg['backend']}" + (f" ({model})" if model else ""), style="green")
+
+
+@config_app.command("set-key")
+def config_set_key(
+    backend: str = typer.Argument(..., help="Provider name: groq, gemini, openai, openai_compat, anthropic"),
+) -> None:
+    """Encrypt and save an API key locally (prompted hidden; never a CLI arg)."""
+    import getpass
+
+    from cloakagent.llm.settings import ProviderConfigStore
+
+    key = getpass.getpass(f"API key for {backend}: ").strip()
+    if not key:
+        _echo("No key entered; nothing saved.", style="yellow")
+        raise typer.Exit(code=2)
+    ProviderConfigStore().set_api_key(backend, key)
+    _echo(f"Saved encrypted API key for {backend}.", style="green")
+
+
+@config_app.command("delete-key")
+def config_delete_key(
+    backend: str = typer.Argument(..., help="Provider name."),
+) -> None:
+    """Remove a stored API key."""
+    from cloakagent.llm.settings import ProviderConfigStore
+
+    removed = ProviderConfigStore().delete_api_key(backend)
+    _echo("Removed." if removed else "No stored key found for that provider.")
 
 
 def main() -> None:  # pragma: no cover

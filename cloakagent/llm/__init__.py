@@ -15,8 +15,19 @@ __all__ = [
     "LLMResult",
     "MockLLM",
     "ProposedAction",
+    "SUPPORTED_BACKENDS",
     "build_adapter",
 ]
+
+SUPPORTED_BACKENDS: tuple[str, ...] = (
+    "groq",
+    "gemini",
+    "openai",
+    "openai_compat",
+    "anthropic",
+    "ollama",
+    "mock",
+)
 
 
 def build_adapter(backend: str = "anthropic", **kwargs: object) -> LLMAdapter:
@@ -36,8 +47,14 @@ def build_adapter(backend: str = "anthropic", **kwargs: object) -> LLMAdapter:
         from cloakagent.llm.ollama import OllamaAdapter
 
         return OllamaAdapter(**kwargs)  # type: ignore[arg-type]
+    if backend in {"groq", "gemini", "openai", "openai_compat"}:
+        from cloakagent.llm.openai_compat import OpenAICompatAdapter
+
+        return OpenAICompatAdapter(provider=backend, **kwargs)  # type: ignore[arg-type]
     if backend == "mock":
         return MockLLM(**kwargs)  # type: ignore[arg-type]
     raise ValueError(
-        f"Unknown LLM backend {backend!r}. Expected one of: anthropic, ollama, mock."
+        f"Unknown LLM backend {backend!r}. Expected one of: "
+        + ", ".join(SUPPORTED_BACKENDS)
+        + "."
     )
