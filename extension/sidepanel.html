@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CloakAgent</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="shield-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="M9 12l2 2 4-4"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-name">CloakAgent</div>
+        <div class="brand-sub" id="origin-badge">Checking tab…</div>
+      </div>
+    </div>
+    <div class="status-group">
+      <span class="pill pill-muted" id="provider-badge">No LLM</span>
+      <span class="conn-dot offline" id="conn-dot" title="Bridge offline"></span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="agent" role="tab">Agent</button>
+    <button class="tab" data-tab="privacy" role="tab">Privacy</button>
+    <button class="tab" data-tab="vault" role="tab">Vault</button>
+    <button class="tab" data-tab="settings" role="tab">Settings</button>
+  </nav>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <main class="content">
+    <!-- ==================== AGENT TAB ==================== -->
+    <section id="tab-agent" class="pane active">
+      <div class="card">
+        <div class="row between mb-xs">
+          <label class="label m0" for="task-input">Browser Task</label>
+          <span class="tiny muted" id="voice-status"></span>
+        </div>
+        <div class="prompt-wrap">
+          <textarea id="task-input" rows="2" placeholder="Type or click the mic to speak a task…"></textarea>
+          <button id="btn-voice" class="mic-btn" type="button" title="Speak task (voice control)" aria-label="Voice input">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+              <line x1="12" y1="19" x2="12" y2="22"/>
+            </svg>
+          </button>
+        </div>
+        <div id="task-secret-warning" class="secret-warn hidden">
+          Don't type or speak passwords in the task box — it is sent to the LLM. Save them in <strong>Vault</strong> and say <code>[PASSWORD_1]</code>.
+        </div>
+        <div class="row gap-sm mt-sm">
+          <button id="btn-run" class="btn btn-primary flex-1">Run Agent</button>
+          <button id="btn-stop" class="btn btn-danger hidden">Stop</button>
+          <button id="btn-inspect" class="btn btn-secondary" title="Scan page privacy without calling any LLM">Inspect</button>
+        </div>
+        <div class="row between mt-sm toggle-row">
+          <label class="switch-label">
+            <input type="checkbox" id="toggle-overlay" checked />
+            <span>Highlight privacy boundary on page</span>
+          </label>
+          <span class="muted tiny" id="step-counter">Idle</span>
+        </div>
+        <div class="row between mt-xs toggle-row">
+          <label class="switch-label">
+            <input type="checkbox" id="toggle-voice-auto" />
+            <span>Hands-free voice (run &amp; approvals)</span>
+          </label>
+          <span class="tiny muted" id="appr-hint"></span>
+        </div>
+      </div>
+
+      <div class="pipeline" id="pipeline-strip" aria-label="Privacy pipeline stages">
+        <span data-stage="observe">Observe</span>
+        <span data-stage="detect">Detect</span>
+        <span data-stage="cloak">Cloak</span>
+        <span data-stage="minimize">Minimize</span>
+        <span data-stage="boundary">Boundary</span>
+        <span data-stage="llm">LLM</span>
+        <span data-stage="policy">Policy</span>
+        <span data-stage="execute">Execute</span>
+      </div>
+
+      <div id="approval-card" class="card approval-card hidden">
+        <div class="row between">
+          <span class="badge badge-warn">Approval Required</span>
+          <span class="badge badge-muted" id="appr-tier">EGRESS</span>
+        </div>
+        <div class="appr-grid mt-sm">
+          <span class="k">Action</span><span class="v mono" id="appr-action"></span>
+          <span class="k">Target</span><span class="v" id="appr-target"></span>
+          <span class="k">Origin</span><span class="v mono" id="appr-origin"></span>
+          <span class="k">Reason</span><span class="v" id="appr-reason"></span>
+          <span class="k">Protected</span><span class="v" id="appr-cats"></span>
+          <span class="k">Model</span><span class="v muted" id="appr-reasoning"></span>
+        </div>
+        <p class="tiny muted mt-sm">Values stay encrypted locally and are never displayed or sent to the LLM.</p>
+        <div class="row between mt-xs appr-voice-row">
+          <span class="tiny muted" id="appr-voice-status">Say "allow once", "session", "24h", or "deny"</span>
+          <button id="btn-appr-voice" class="btn btn-secondary btn-sm" type="button" title="Listen for approval command">Mic</button>
+        </div>
+        <div class="row gap-xs mt-sm wrap">
+          <button class="btn btn-primary btn-sm" data-appr="once">Allow Once</button>
+          <button class="btn btn-secondary btn-sm" data-appr="session" id="btn-appr-session">Session</button>
+          <button class="btn btn-secondary btn-sm" data-appr="day" id="btn-appr-day">24h</button>
+          <button class="btn btn-danger btn-sm" data-appr="deny">Deny</button>
+        </div>
+      </div>
+
+      <div id="connect-banner" class="card warn-card hidden">
+        <div class="strong">Local bridge not connected</div>
+        <p class="tiny muted mt-xs">Start it in your terminal with <code>cloakagent serve</code>, then paste the pairing token in Settings.</p>
+        <button class="btn btn-secondary btn-sm mt-sm" id="btn-goto-settings">Open Settings</button>
+      </div>
+
+      <div class="card">
+        <div class="row between mb-xs">
+          <span class="label m0">Activity Log</span>
+          <button id="btn-clear-log" class="link-btn tiny">Clear</button>
+        </div>
+        <div id="activity-log" class="log-list">
+          <div class="empty-state">Run a task or click <strong>Inspect</strong> to see CloakAgent enforce privacy live on this tab.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PRIVACY TAB ==================== -->
+    <section id="tab-privacy" class="pane">
+      <div id="boundary-banner" class="boundary-banner neutral">
+        <div class="row between">
+          <span class="strong" id="boundary-title">No scan yet</span>
+          <span class="mono tiny" id="boundary-mode">ENFORCED</span>
+        </div>
+        <div class="tiny" id="boundary-sub">Click Inspect on the Agent tab (or run a step) to inspect what crosses the boundary.</div>
+      </div>
+
+      <div class="stats-grid mt-sm">
+        <div class="stat-card">
+          <div class="stat-val" id="stat-detected">—</div>
+          <div class="stat-lbl">Detected</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val" id="stat-cloaked">—</div>
+          <div class="stat-lbl">Cloaked</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val accent" id="stat-reduction">—</div>
+          <div class="stat-lbl">Tokens Saved</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val" id="stat-elements">—</div>
+          <div class="stat-lbl">Elements Sent</div>
+        </div>
+      </div>
+
+      <div class="card mt-sm">
+        <div class="row between">
+          <span class="label m0">Context Minimization Funnel</span>
+          <span class="tiny mono muted" id="funnel-labels">0 → 0 tok</span>
+        </div>
+        <div class="funnel-bar mt-xs">
+          <div class="funnel-raw"><span>Raw DOM (blocked)</span></div>
+          <div class="funnel-sent" id="funnel-sent-bar" style="width: 100%"><span id="funnel-sent-pct">—</span></div>
+        </div>
+        <div class="row between tiny muted mt-xs" id="timings-row">
+          <span>Detect: —</span><span>Cloak: —</span><span>Minimize: —</span>
+        </div>
+      </div>
+
+      <div class="card mt-sm">
+        <span class="label">Detected Categories</span>
+        <div id="category-pills" class="chips mt-xs">
+          <span class="muted tiny">None scanned yet.</span>
+        </div>
+      </div>
+
+      <div class="card mt-sm">
+        <div class="row between">
+          <span class="label m0">Page Elements</span>
+          <div class="seg" id="elem-filter">
+            <button class="active" data-filter="all">All</button>
+            <button data-filter="sensitive">Sensitive</button>
+            <button data-filter="kept">Kept</button>
+            <button data-filter="dropped">Dropped</button>
+          </div>
+        </div>
+        <div id="elements-list" class="elem-list mt-xs">
+          <div class="empty-state">No observation yet.</div>
+        </div>
+      </div>
+
+      <div class="card mt-sm">
+        <div class="row between">
+          <span class="label m0">Exact Payload Sent to LLM</span>
+          <button id="btn-copy-payload" class="link-btn tiny">Copy</button>
+        </div>
+        <pre id="payload-view" class="code-box mt-xs">(Nothing transmitted yet)</pre>
+      </div>
+
+      <div class="card mt-sm">
+        <span class="label">Test Local Detector</span>
+        <input id="detect-input" type="text" placeholder="e.g. card 4111111111111111 email me@example.com" />
+        <button id="btn-detect-test" class="btn btn-secondary btn-sm mt-xs w-full">Scan Text</button>
+        <div id="detect-output" class="tiny mono mt-xs muted"></div>
+      </div>
+    </section>
+
+    <!-- ==================== VAULT & POLICY TAB ==================== -->
+    <section id="tab-vault" class="pane">
+      <div class="card">
+        <div class="row between">
+          <div>
+            <div class="label m0">Current Site</div>
+            <div class="mono strong mt-xs" id="policy-current-host">—</div>
+          </div>
+          <span class="badge" id="policy-host-status">Unknown</span>
+        </div>
+        <div class="row gap-sm mt-sm">
+          <button id="btn-allow-host" class="btn btn-primary btn-sm flex-1">Allow Current Site</button>
+          <button id="btn-block-host" class="btn btn-danger btn-sm">Block</button>
+        </div>
+      </div>
+
+      <div class="card mt-sm">
+        <span class="label">Add Origin-Bound Secret</span>
+        <div class="stack gap-xs mt-xs">
+          <input id="secret-origin" type="text" placeholder="Origin (e.g. github.com)" />
+          <div class="row gap-xs">
+            <input id="secret-name" class="flex-1" type="text" placeholder="Name (e.g. password)" />
+            <select id="secret-category">
+              <option value="PASSWORD">PASSWORD</option>
+              <option value="API_KEY">API_KEY</option>
+              <option value="OTP">OTP</option>
+              <option value="EMAIL">EMAIL</option>
+              <option value="PHONE">PHONE</option>
+            </select>
+          </div>
+          <input id="secret-value" type="password" placeholder="Secret value (encrypted locally)" />
+          <button id="btn-save-secret" class="btn btn-primary btn-sm">Save to Vault</button>
+        </div>
+        <div class="label mt-md">Stored Secrets (values hidden)</div>
+        <div id="vault-list" class="item-list mt-xs">
+          <div class="empty-state">No secrets saved.</div>
+        </div>
+      </div>
+
+      <div class="card mt-sm">
+        <span class="label">Allowed Origins</span>
+        <div id="allowed-list" class="chips mt-xs"></div>
+        <div class="row gap-xs mt-xs">
+          <input id="add-origin-input" class="flex-1" type="text" placeholder=".example.edu or site.com" />
+          <button id="btn-add-origin" class="btn btn-secondary btn-sm">Add</button>
+        </div>
+
+        <div class="label mt-md">Policy Risk Tiers</div>
+        <div id="tiers-grid" class="tiers-grid mt-xs"></div>
+      </div>
+
+      <div class="card mt-sm">
+        <div class="row between">
+          <span class="label m0">Remembered Grants</span>
+          <button id="btn-revoke-all" class="link-btn tiny danger-text">Revoke all</button>
+        </div>
+        <div id="grants-list" class="item-list mt-xs">
+          <div class="empty-state">No active grants.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SETTINGS TAB ==================== -->
+    <section id="tab-settings" class="pane">
+      <div class="card">
+        <span class="label">Local Bridge Connection</span>
+        <div class="stack gap-xs mt-xs">
+          <input id="cfg-bridge-url" type="text" value="http://127.0.0.1:8765" placeholder="http://127.0.0.1:8765" />
+          <input id="cfg-bridge-token" type="password" placeholder="Paste token printed by `cloakagent serve`" />
+          <button id="btn-connect" class="btn btn-primary btn-sm">Connect &amp; Test</button>
+        </div>
+      </div>
+
+      <div class="card mt-sm">
+        <span class="label">LLM Provider &amp; API Key</span>
+        <div class="stack gap-xs mt-xs">
+          <label class="tiny muted" for="cfg-provider">Provider</label>
+          <select id="cfg-provider"></select>
+
+          <div class="row between">
+            <label class="tiny muted" for="cfg-model-preset">Model</label>
+            <button id="btn-fetch-models" class="link-btn tiny" type="button">Refresh live models</button>
+          </div>
+          <select id="cfg-model-preset"></select>
+          <input id="cfg-model-custom" type="text" placeholder="Custom model id (optional override)" />
+
+          <div id="cfg-baseurl-wrap" class="hidden">
+            <label class="tiny muted" for="cfg-base-url">Base URL</label>
+            <input id="cfg-base-url" type="text" placeholder="https://openrouter.ai/api/v1" />
+          </div>
+
+          <div class="row between mt-xs">
+            <label class="tiny muted" for="cfg-api-key">API Key</label>
+            <span id="cfg-key-status" class="badge badge-muted">Not checked</span>
+          </div>
+          <div class="row gap-xs">
+            <input id="cfg-api-key" class="flex-1" type="password" placeholder="Stored encrypted in ~/.cloakagent" />
+            <button id="btn-clear-key" class="btn btn-secondary btn-sm" title="Remove saved key">Clear</button>
+          </div>
+          <div class="tiny muted" id="cfg-key-hint"></div>
+
+          <div class="row gap-xs mt-xs">
+            <div class="flex-1">
+              <label class="tiny muted" for="cfg-strategy">Minimization</label>
+              <select id="cfg-strategy">
+                <option value="task_relevant_text">task_relevant_text (default)</option>
+                <option value="task_relevant">task_relevant</option>
+                <option value="visible_interactive">visible_interactive</option>
+              </select>
+            </div>
+            <div class="flex-1">
+              <label class="tiny muted" for="cfg-profile">Detection</label>
+              <select id="cfg-profile">
+                <option value="standard">standard</option>
+                <option value="fast">fast</option>
+                <option value="thorough">thorough</option>
+              </select>
+            </div>
+          </div>
+
+          <button id="btn-save-provider" class="btn btn-primary btn-sm mt-xs">Save Provider Settings</button>
+        </div>
+      </div>
+
+      <div class="card mt-sm">
+        <div class="row between">
+          <span class="label m0">Recent Change Reports</span>
+          <button id="btn-refresh-reports" class="link-btn tiny">Refresh</button>
+        </div>
+        <div id="reports-list" class="item-list mt-xs">
+          <div class="empty-state">No reports yet.</div>
+        </div>
+        <pre id="report-viewer" class="code-box mt-xs hidden"></pre>
+      </div>
+    </section>
+  </main>
+
+  <script src="sidepanel.js" type="module"></script>
+</body>
+</html>
