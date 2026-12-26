@@ -3,6 +3,11 @@
 // drives one tab through background.js (so URLs come from chrome.tabs).
 
 import { parseApprovalCommand } from "./approval_voice.js";
+import {
+  extractWakeCommand,
+  looksLikeSpokenSecret,
+  parseJarvisCommand,
+} from "./jarvis_commands.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -24,6 +29,7 @@ const state = {
   elemFilter: "all",
   overlayEnabled: true,
   voiceAuto: false,
+  jarvisEnabled: false,
 };
 
 let toastTimer = null;
@@ -59,11 +65,13 @@ async function loadPrefs() {
     "bridgeToken",
     "overlayEnabled",
     "voiceAuto",
+    "jarvisEnabled",
   ]);
   if (saved.bridgeUrl) state.bridgeUrl = saved.bridgeUrl;
   if (saved.bridgeToken) state.token = saved.bridgeToken;
   if (typeof saved.overlayEnabled === "boolean") state.overlayEnabled = saved.overlayEnabled;
   if (typeof saved.voiceAuto === "boolean") state.voiceAuto = saved.voiceAuto;
+  if (typeof saved.jarvisEnabled === "boolean") state.jarvisEnabled = saved.jarvisEnabled;
   $("cfg-bridge-url").value = state.bridgeUrl;
   $("cfg-bridge-token").value = state.token;
   $("toggle-overlay").checked = state.overlayEnabled;
@@ -199,16 +207,97 @@ function setPipeline(activeUpTo, blockedStage = null) {
   });
 }
 
-function appendLog(title, detail = "", kind = "info") {
+let welcomeHtml = "";
+
+function scrollChatBottom() {
   const box = $("activity-log");
-  const empty = box.querySelector(".empty-state");
-  if (empty) empty.remove();
+  if (box) box.scrollTop = box.scrollHeight;
+}
+
+function hideWelcome() {
+  const w = $("welcome-state");
+  if (w) w.remove();
+}
+
+function appendUserBubble(text) {
+  hideWelcome();
+  const box = $("activity-log");
+  const el = document.createElement("div");
+  el.className = "msg-user";
+  el.textContent = text;
+  box.appendChild(el);
+  scrollChatBottom();
+  return el;
+}
+
+function createAgentCard(backendLabel) {
+  hideWelcome();
+  const box = $("activity-log");
+  const card = document.createElement("div");
+  card.className = "msg-agent";
+  card.innerHTML = `
+    <div class="msg-agent-head">
+      <span class="strong">CloakAgent · ${escapeHtml(backendLabel || "local")}</span>
+      <span class="mono step-status">Working…</span>
+    </div>
+    <div class="msg-steps"></div>
+    <div class="msg-final hidden"></div>
+    <div class="msg-metrics hidden"></div>
+  `;
+  box.appendChild(card);
+  scrollChatBottom();
+  return {
+    card,
+    statusEl: card.querySelector(".step-status"),
+    stepsEl: card.querySelector(".msg-steps"),
+    finalEl: card.querySelector(".msg-final"),
+    metricsEl: card.querySelector(".msg-metrics"),
+    totalCloaked: 0,
+    lastReport: null,
+  };
+}
+
+function addCardStep(ctx, title, detail = "", kind = "ok") {
+  if (!ctx) return appendLog(title, detail, kind);
+  const dot = kind === "ok" ? "✓" : kind === "err" ? "✕" : kind === "warn" ? "!" : "›";
+  const row = document.createElement("div");
+  row.className = `step-row ${kind}`;
+  row.innerHTML = `
+    <span class="step-dot">${dot}</span>
+    <div class="step-body">
+      <div class="step-action">${escapeHtml(title)}</div>
+      ${detail ? `<div class="step-reason">${escapeHtml(detail)}</div>` : ""}
+    </div>
+  `;
+  ctx.stepsEl.appendChild(row);
+  scrollChatBottom();
+}
+
+function finishAgentCard(ctx, message, kind = "ok") {
+  if (!ctx) return;
+  ctx.statusEl.textContent = kind === "ok" ? "Done" : kind === "err" ? "Error" : "Stopped";
+  ctx.finalEl.textContent = message || (kind === "ok" ? "Task complete." : "Task ended.");
+  ctx.finalEl.className = `msg-final${kind === "warn" ? " warn" : kind === "err" ? " err" : ""}`;
+  if (ctx.lastReport) {
+    const r = ctx.lastReport;
+    const saved = r.reduction_pct ?? 0;
+    const leaked = r.boundary?.passed ? 0 : (r.boundary?.violations || []).length;
+    ctx.metricsEl.innerHTML = `<span>🛡 ${leaked} leaked</span><span>·</span><span>${ctx.totalCloaked} cloaked</span><span>·</span><span>${saved}% tokens saved</span>`;
+    ctx.metricsEl.classList.remove("hidden");
+  }
+  scrollChatBottom();
+}
+
+function appendLog(title, detail = "", kind = "info") {
+  hideWelcome();
+  const box = $("activity-log");
   const item = document.createElement("div");
   item.className = `log-item ${kind}`;
   item.innerHTML = `<div class="strong">${escapeHtml(title)}</div>${
     detail ? `<div class="tiny muted mt-xs">${escapeHtml(detail)}</div>` : ""
   }`;
-  box.prepend(item);
+  box.appendChild(item);
+  scrollChatBottom();
 }
 
 // -- Privacy Inspector rendering ------------------------------------------- //
@@ -219,6 +308,14 @@ function renderPrivacyReport(report, tabId) {
 
   const banner = $("boundary-banner");
   const passed = report.boundary && report.boundary.passed;
+  const pill = $("live-privacy-pill");
+  const pillText = $("shield-pill-text");
+  if (pill && pillText) {
+    pill.classList.toggle("blocked", !passed);
+    pillText.textContent = passed
+      ? `${report.cloaked_count ?? 0} cloaked · ${report.reduction_pct ?? 0}% saved`
+      : "Blocked";
+  }
   banner.className = `boundary-banner ${passed ? "ok" : "blocked"}`;
   $("boundary-title").textContent = passed
     ? "Boundary Enforced — Zero Raw Leaks"
@@ -378,7 +475,10 @@ function showApprovalCard(stepRes) {
   $("appr-reasoning").textContent = p.reasoning || "";
   $("btn-appr-session").classList.toggle("hidden", !stepRes.rememberable);
   $("btn-appr-day").classList.toggle("hidden", !stepRes.rememberable);
-  $("approval-card").classList.remove("hidden");
+  switchTab("agent");
+  const card = $("approval-card");
+  card.classList.remove("hidden");
+  card.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 async function runAgent() {
@@ -387,15 +487,19 @@ async function runAgent() {
   if (!state.connected) return toast("Connect to `cloakagent serve` in Settings first.", "err");
 
   state.stopRequested = false;
+  $("task-input").value = "";
+  $("task-input").style.height = "auto";
+  checkTaskForSecretHint("");
   setRunningUI(true);
   $("step-counter").textContent = "Starting…";
-  appendLog(`Starting task: ${task}`, `Backend: ${state.activeBackend}`, "info");
+  appendUserBubble(task);
+  const runCard = createAgentCard(state.activeBackend);
 
   try {
-    // The run stays on this tab, whichever tab the user opens meanwhile.
+    // The run stays on this tab unless the agent opens/switches/closes a tab.
     const { tab: runTab } = await bg({ type: "GET_ACTIVE_TAB" });
     if (!runTab) throw new Error("No active browser tab.");
-    const tabId = runTab.id;
+    let tabId = runTab.id;
 
     const startRes = await api("/api/session/start", {
       method: "POST",
@@ -408,13 +512,15 @@ async function runAgent() {
     });
     const maxSteps = startRes.max_steps || 25;
     if (startRes.offered_placeholders && startRes.offered_placeholders.length) {
-      appendLog(
-        "Seeded vault placeholders",
-        startRes.offered_placeholders.join(", "),
+      addCardStep(
+        runCard,
+        "Vault ready",
+        `Available: ${startRes.offered_placeholders.join(", ")}`,
         "info"
       );
     }
 
+    let finished = false;
     while (!state.stopRequested) {
       await refreshTabHost();
       setPipeline("observe");
@@ -422,38 +528,65 @@ async function runAgent() {
       if (!obsRes.ok) throw new Error(obsRes.error);
 
       setPipeline("llm");
+      setJarvisOrb("thinking", "Thinking…");
       const stepRes = await api("/api/session/step", {
         method: "POST",
         body: JSON.stringify(obsRes.observation),
       });
 
       $("step-counter").textContent = `Step ${stepRes.step || "?"}/${maxSteps}`;
-      if (stepRes.privacy_report) renderPrivacyReport(stepRes.privacy_report, tabId);
+      runCard.statusEl.textContent = `Step ${stepRes.step || "?"}/${maxSteps}`;
+      if (stepRes.privacy_report) {
+        renderPrivacyReport(stepRes.privacy_report, tabId);
+        runCard.lastReport = stepRes.privacy_report;
+        runCard.totalCloaked += stepRes.privacy_report.cloaked_count || 0;
+      }
 
       if (stepRes.status === "blocked") {
         setPipeline("boundary", "boundary");
-        appendLog("Privacy boundary BLOCKED", stepRes.reason, "err");
+        finishAgentCard(runCard, `Privacy boundary blocked outbound data: ${stepRes.reason}`, "err");
+        finished = true;
+        if (state.voiceAuto || state.jarvisEnabled) {
+          speakText("Warning. Privacy boundary blocked outbound data. Nothing was sent.");
+        }
         break;
       }
       if (stepRes.status === "error") {
         setPipeline("llm", "llm");
-        appendLog("LLM Error", stepRes.error, "err");
+        finishAgentCard(runCard, stepRes.error || "Model error.", "err");
+        finished = true;
+        if (state.voiceAuto || state.jarvisEnabled) {
+          speakText(`Error from model: ${String(stepRes.error || "").slice(0, 80)}`);
+        }
         break;
       }
       if (stepRes.status === "done") {
         setPipeline("all");
-        appendLog(
-          stepRes.success ? "Task completed ✓" : "Task ended",
-          stepRes.reason || "",
+        finishAgentCard(
+          runCard,
+          stepRes.reason || (stepRes.success ? "Task complete." : "Task ended."),
           stepRes.success ? "ok" : "warn"
         );
+        finished = true;
+        if (state.voiceAuto || state.jarvisEnabled) {
+          playChime("done");
+          const stats = stepRes.privacy_report
+            ? ` ${stepRes.privacy_report.cloaked_count || 0} items cloaked.`
+            : "";
+          speakText(
+            (stepRes.success ? "Task complete." : "Task ended.") +
+              (stepRes.reason ? ` ${String(stepRes.reason).slice(0, 120)}` : "") +
+              stats
+          );
+        }
         refreshReports().catch(() => {});
         break;
       }
       if (stepRes.status === "denied") {
         setPipeline("policy", "policy");
-        appendLog(
-          `Denied: ${stepRes.proposal.description}`,
+        addCardStep(
+          runCard,
+          `Blocked: ${stepRes.proposal.description}`,
           stepRes.decision.reason,
           "warn"
         );
@@ -463,8 +596,9 @@ async function runAgent() {
       let execCommand = stepRes.exec_command;
       if (stepRes.status === "approval_required") {
         setPipeline("policy");
-        appendLog(
-          `Awaiting approval: ${stepRes.proposal.description}`,
+        addCardStep(
+          runCard,
+          `Waiting approval: ${stepRes.proposal.description}`,
           stepRes.decision.reason,
           "warn"
         );
@@ -479,15 +613,17 @@ async function runAgent() {
           }),
         });
         if (apprRes.status === "declined" || apprRes.status === "denied") {
-          appendLog(
-            apprRes.status === "declined" ? "Action declined by user" : "Action cancelled",
+          addCardStep(
+            runCard,
+            apprRes.status === "declined" ? "Declined by you" : "Cancelled",
             apprRes.reason || "",
             "warn"
           );
           continue;
         }
         if (apprRes.status === "done") {
-          appendLog(apprRes.success ? "Task completed ✓" : "Task ended", apprRes.reason || "", "ok");
+          finishAgentCard(runCard, apprRes.reason || "Done.", apprRes.success ? "ok" : "warn");
+          finished = true;
           break;
         }
         execCommand = apprRes.exec_command;
@@ -496,6 +632,14 @@ async function runAgent() {
       if (execCommand) {
         setPipeline("execute");
         const execRes = await bg({ type: "EXECUTE_ACTION", tabId, command: execCommand });
+        if (
+          ["new_tab", "close_tab", "switch_tab", "search_web"].includes(
+            String(execCommand.action || "").toLowerCase()
+          )
+        ) {
+          const cur = await bg({ type: "GET_ACTIVE_TAB" });
+          if (cur && cur.tab && cur.tab.id) tabId = cur.tab.id;
+        }
         await api("/api/session/exec-result", {
           method: "POST",
           body: JSON.stringify({
@@ -511,21 +655,34 @@ async function runAgent() {
         const used = (execCommand.resolved_placeholders || []).length
           ? ` (restored ${execCommand.resolved_placeholders.join(", ")} locally)`
           : "";
-        appendLog(
-          `${execRes.ok ? "Executed" : "Failed"}: ${stepRes.proposal.description}${used}`,
+        addCardStep(
+          runCard,
+          `${stepRes.proposal.description}${used}`,
           stepRes.proposal.reasoning || execRes.detail,
           execRes.ok ? "ok" : "err"
         );
-        await new Promise((r) => setTimeout(r, 350));
+        const navAct = ["navigate", "search_web", "new_tab", "go_back", "go_forward", "reload"].includes(
+          String(execCommand.action || "").toLowerCase()
+        );
+        await new Promise((r) => setTimeout(r, navAct ? 1500 : 750));
       }
     }
+    if (!finished && state.stopRequested) {
+      finishAgentCard(runCard, "Stopped by user.", "warn");
+    }
   } catch (err) {
-    appendLog("Agent stopped with error", err.message, "err");
+    finishAgentCard(runCard, err.message, "err");
     toast(err.message, "err");
   } finally {
     setRunningUI(false);
     $("step-counter").textContent = "Idle";
     api("/api/session/stop", { method: "POST", body: JSON.stringify({}) }).catch(() => {});
+    if (state.jarvisEnabled) {
+      setJarvisOrb("listening", "Listening");
+      resumeJarvisSoon();
+    } else {
+      setJarvisOrb("standby", "Ready");
+    }
   }
 }
 
@@ -544,7 +701,9 @@ function resolveApproval(decision) {
 
 function waitForApproval(stepRes) {
   showApprovalCard(stepRes);
-  if (state.voiceAuto) {
+  setJarvisOrb("approval", "Awaiting approval…");
+  if (state.voiceAuto || state.jarvisEnabled) {
+    playChime("alert");
     const cats = (stepRes.categories || []).join(", ");
     const kind = cats ? `using ${cats}` : "";
     const options = stepRes.rememberable
@@ -827,29 +986,458 @@ function stopSpeech() {
 }
 
 function speakText(text, onDone = null) {
-  if (!("speechSynthesis" in window)) {
+  if (!("speechSynthesis" in window) || !text) {
     if (onDone) onDone();
     return;
   }
   stopSpeech();
+  stopJarvisLoop();
+  isSpeaking = true;
+  if (state.jarvisEnabled) setJarvisOrb("speaking", "Jarvis Speaking");
+
+  let done = false;
+  let fallbackTimer = null;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(fallbackTimer);
+    isSpeaking = false;
+    if (state.jarvisEnabled && !approvalResolver && !state.running) {
+      setJarvisOrb("listening", "Jarvis Listening");
+    }
+    if (onDone) onDone();
+  };
+
+  // Chromium side panels can drop speechSynthesis onend/onerror events.
+  // Guarantee we always resume listening even if TTS stalls.
+  const maxWaitMs = Math.min(7000, Math.max(1500, text.length * 80));
+  fallbackTimer = setTimeout(finish, maxWaitMs);
+
   try {
     const utter = new SpeechSynthesisUtterance(text);
-    utter.rate = 1.05;
-    utter.onend = () => {
-      if (onDone) onDone();
-    };
-    utter.onerror = () => {
-      if (onDone) onDone();
-    };
+    utter.rate = 1.06;
+    utter.onend = finish;
+    utter.onerror = finish;
     window.speechSynthesis.speak(utter);
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
   } catch (_) {
-    if (onDone) onDone();
+    finish();
   }
 }
 
 function checkTaskForSecretHint(text) {
-  const looksLikeSecret = /\b(password|passcode|otp|api[\s_-]?key|cvv|pin)\s*(is|:|=)\s*\S+/i.test(text || "");
+  const looksLikeSecret = looksLikeSpokenSecret(text);
   $("task-secret-warning").classList.toggle("hidden", !looksLikeSecret);
+  return looksLikeSecret;
+}
+
+// -- Jarvis Wake-Word Engine & Orb UI -------------------------------------- //
+
+let jarvisRecognition = null;
+let jarvisListening = false;
+let jarvisCommandWindowUntil = 0;
+let jarvisRestartTimer = null;
+let isSpeaking = false;
+
+function playChime(kind = "wake") {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    const now = ctx.currentTime;
+
+    if (kind === "wake") {
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.14);
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.start(now);
+      osc.stop(now + 0.2);
+    } else if (kind === "done") {
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(587, now);
+      osc.frequency.setValueAtTime(880, now + 0.09);
+      gain.gain.setValueAtTime(0.07, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      osc.start(now);
+      osc.stop(now + 0.28);
+    } else if (kind === "alert") {
+      osc.type = "square";
+      osc.frequency.setValueAtTime(640, now);
+      osc.frequency.setValueAtTime(480, now + 0.1);
+      gain.gain.setValueAtTime(0.05, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.start(now);
+      osc.stop(now + 0.26);
+    }
+    osc.onended = () => ctx.close().catch(() => {});
+  } catch (_) {}
+}
+
+function setJarvisOrb(mode, label, heardText = null) {
+  const orb = $("jarvis-orb");
+  const title = $("jarvis-state-label");
+  const pill = $("jarvis-mode-pill");
+  const toggleBtn = $("btn-jarvis-toggle");
+  if (!orb) return;
+
+  orb.className = `jarvis-orb ${mode}`;
+  if (title && label) title.textContent = label;
+  if (pill) {
+    if (state.jarvisEnabled) {
+      pill.textContent = "ON";
+      pill.className = "badge badge-ok";
+    } else {
+      pill.textContent = "OFF";
+      pill.className = "badge badge-muted";
+    }
+  }
+  if (toggleBtn) {
+    toggleBtn.textContent = state.jarvisEnabled ? "Auto ON" : "Auto";
+    toggleBtn.classList.toggle("active", state.jarvisEnabled);
+  }
+  if (heardText !== null && $("jarvis-heard")) {
+    $("jarvis-heard").textContent = heardText;
+  }
+}
+
+function stopJarvisLoop() {
+  clearTimeout(jarvisRestartTimer);
+  jarvisRestartTimer = null;
+  if (jarvisRecognition) {
+    try {
+      jarvisRecognition.onend = null;
+      jarvisRecognition.stop();
+    } catch (_) {}
+    jarvisRecognition = null;
+  }
+  jarvisListening = false;
+}
+
+function resumeJarvisSoon(delayMs = 350) {
+  clearTimeout(jarvisRestartTimer);
+  if (!state.jarvisEnabled || approvalResolver || apprVoiceListening || voiceListening || isSpeaking) {
+    return;
+  }
+  jarvisRestartTimer = setTimeout(() => {
+    if (state.jarvisEnabled && !jarvisListening && !approvalResolver && !apprVoiceListening && !voiceListening && !isSpeaking) {
+      startJarvisLoop();
+    }
+  }, delayMs);
+}
+
+async function executeJarvisCommand(rawCmd) {
+  const parsed = parseJarvisCommand(rawCmd);
+  if (!parsed) return;
+
+  if (parsed.type === "ui") {
+    if (parsed.target === "stop") {
+      if (state.running) $("btn-stop").click();
+      speakText("Stopped.");
+      return;
+    }
+    if (parsed.target === "run") {
+      if (!state.running) runAgent();
+      return;
+    }
+    if (parsed.target === "clear") {
+      $("task-input").value = "";
+      checkTaskForSecretHint("");
+      speakText(parsed.speak);
+      return;
+    }
+    if (parsed.target === "inspect") {
+      inspectCurrentTab();
+      speakText(parsed.speak);
+      return;
+    }
+    if (parsed.target === "status") {
+      const host = state.currentHost || "no web page";
+      const r = state.lastPrivacyReport;
+      const summary = r
+        ? `On ${host}. ${r.detections_total || 0} sensitive items detected, ${r.reduction_pct || 0} percent tokens saved, boundary ${r.boundary?.passed ? "enforced" : "blocked"}.`
+        : `On ${host}. Say inspect page to run a privacy scan.`;
+      speakText(summary, () => resumeJarvisSoon());
+      return;
+    }
+    if (parsed.target === "tab_privacy") switchTab("privacy");
+    if (parsed.target === "tab_vault") switchTab("vault");
+    if (parsed.target === "tab_settings") switchTab("settings");
+    if (parsed.target === "tab_agent") switchTab("agent");
+    if (parsed.target === "overlay_on") {
+      $("toggle-overlay").checked = true;
+      $("toggle-overlay").dispatchEvent(new Event("change"));
+    }
+    if (parsed.target === "overlay_off") {
+      $("toggle-overlay").checked = false;
+      $("toggle-overlay").dispatchEvent(new Event("change"));
+    }
+    if (parsed.speak) speakText(parsed.speak, () => resumeJarvisSoon());
+    return;
+  }
+
+  if (parsed.type === "browser") {
+    setJarvisOrb("thinking", "Executing…", `→ ${rawCmd}`);
+    const res = await bg({ type: "EXECUTE_ACTION", command: parsed.command });
+    if (res && res.ok) {
+      appendLog(`Voice nav: ${rawCmd}`, res.detail || "", "ok");
+      await refreshTabHost();
+      if (parsed.speak) speakText(parsed.speak, () => resumeJarvisSoon());
+      else resumeJarvisSoon();
+    } else {
+      const msg = (res && (res.detail || res.error)) || "Could not execute command.";
+      appendLog(`Voice nav failed: ${rawCmd}`, msg, "err");
+      speakText(msg, () => resumeJarvisSoon());
+    }
+    return;
+  }
+
+  if (parsed.type === "agent") {
+    if (checkTaskForSecretHint(parsed.task)) {
+      appendLog(
+        "Blocked spoken secret",
+        "Task sounded like a password or card number. Save it in Vault and use [PASSWORD_1] instead.",
+        "warn"
+      );
+      speakText(
+        "Safety block. Do not speak passwords or card numbers in the task. Save them in the Vault first.",
+        () => resumeJarvisSoon()
+      );
+      return;
+    }
+    $("task-input").value = parsed.task;
+    if (state.running) {
+      speakText("Agent is busy. Say stop first.", () => resumeJarvisSoon());
+      return;
+    }
+    speakText(`On it. ${parsed.task.slice(0, 60)}`);
+    runAgent();
+  }
+}
+
+function startJarvisLoop() {
+  if (!SpeechRecognitionCtor) {
+    toast("Voice recognition is not supported in this browser.", "err");
+    return;
+  }
+  if (!state.jarvisEnabled || jarvisListening || approvalResolver || voiceListening || apprVoiceListening) {
+    return;
+  }
+
+  jarvisRecognition = new SpeechRecognitionCtor();
+  jarvisRecognition.lang = navigator.language || "en-US";
+  jarvisRecognition.interimResults = true;
+  jarvisRecognition.continuous = true;
+
+  jarvisRecognition.onstart = () => {
+    jarvisListening = true;
+    setJarvisOrb("listening", "Jarvis Listening", 'Say "Hey Jarvis, …"');
+  };
+
+  jarvisRecognition.onresult = (event) => {
+    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      const res = event.results[i];
+      const text = (res[0] && res[0].transcript ? res[0].transcript : "").trim();
+      if (!text) continue;
+      if ($("jarvis-heard")) $("jarvis-heard").textContent = `"${text}"`;
+      if (!res.isFinal) continue;
+
+      const inWindow = Date.now() < jarvisCommandWindowUntil;
+      const wake = extractWakeCommand(text);
+
+      // While running, always honour direct "stop".
+      if (state.running && /^(?:hey\s+jarvis\s+)?(?:stop|halt|abort)(?:\s+agent)?[.!?]?$/i.test(text)) {
+        jarvisCommandWindowUntil = 0;
+        $("btn-stop").click();
+        return;
+      }
+
+      if (wake.woken) {
+        playChime("wake");
+        if (wake.command) {
+          jarvisCommandWindowUntil = 0;
+          executeJarvisCommand(wake.command);
+        } else {
+          jarvisCommandWindowUntil = Date.now() + 8000;
+          setJarvisOrb("listening", "Listening for command…", "Go ahead — speak your command");
+          speakText("Yes?", () => resumeJarvisSoon());
+        }
+        return;
+      }
+
+      if (inWindow) {
+        jarvisCommandWindowUntil = 0;
+        executeJarvisCommand(text);
+        return;
+      }
+
+      // If the user spoke a phrase without the wake word, remind them visibly.
+      if ($("jarvis-heard")) {
+        $("jarvis-heard").textContent = `Heard "${text}" — say "Hey Jarvis, ..."`;
+      }
+    }
+  };
+
+  jarvisRecognition.onerror = (event) => {
+    if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+      state.jarvisEnabled = false;
+      chrome.storage.local.set({ jarvisEnabled: false });
+      stopJarvisLoop();
+      setJarvisOrb("standby", "Mic Blocked", "Grant microphone access in the opened tab");
+      chrome.tabs.create({ url: chrome.runtime.getURL("mic_grant.html") });
+      return;
+    }
+    if (event.error === "audio-capture") {
+      state.jarvisEnabled = false;
+      chrome.storage.local.set({ jarvisEnabled: false });
+      stopJarvisLoop();
+      setJarvisOrb("standby", "No Microphone", "Check that a microphone is connected and selected");
+      return;
+    }
+    if (event.error === "network") {
+      setJarvisOrb("listening", "Speech Network Error", "Retrying Chrome speech service…");
+    }
+  };
+
+  jarvisRecognition.onend = () => {
+    jarvisListening = false;
+    jarvisRecognition = null;
+    if (state.jarvisEnabled) resumeJarvisSoon(400);
+    else setJarvisOrb("standby", "Jarvis Standby", 'Click orb to enable "Hey Jarvis" / "Hey Cloak"');
+  };
+
+  try {
+    jarvisRecognition.start();
+  } catch (_) {
+    jarvisListening = false;
+    resumeJarvisSoon(800);
+  }
+}
+
+let pttRecognition = null;
+let pttListening = false;
+
+function stopPushToTalk() {
+  if (pttRecognition && pttListening) {
+    try {
+      pttRecognition.stop();
+    } catch (_) {}
+  }
+  pttListening = false;
+  const btn = $("btn-jarvis-talk");
+  if (btn) btn.classList.remove("listening");
+}
+
+function startPushToTalk() {
+  if (!SpeechRecognitionCtor) {
+    toast("Voice recognition is not supported in this browser.", "err");
+    return;
+  }
+  if (approvalResolver) {
+    if (apprVoiceListening) stopApprovalVoice();
+    else if (state.pendingApproval) startApprovalVoice(state.pendingApproval);
+    return;
+  }
+  if (pttListening) {
+    stopPushToTalk();
+    return;
+  }
+  stopVoice();
+  stopJarvisLoop();
+  stopSpeech();
+
+  const btn = $("btn-jarvis-talk");
+  pttRecognition = new SpeechRecognitionCtor();
+  pttRecognition.lang = navigator.language || "en-US";
+  pttRecognition.interimResults = true;
+  pttRecognition.continuous = false;
+  let captured = "";
+  let handled = false;
+
+  pttRecognition.onstart = () => {
+    pttListening = true;
+    playChime("wake");
+    if (btn) btn.classList.add("listening");
+    setJarvisOrb("listening", "Listening…", "Speak your command (no wake word)…");
+  };
+
+  pttRecognition.onresult = (event) => {
+    let text = "";
+    for (let i = 0; i < event.results.length; i += 1) {
+      text += event.results[i][0].transcript + " ";
+    }
+    captured = text.trim();
+    if ($("jarvis-heard")) $("jarvis-heard").textContent = `"${captured}"`;
+    const isFinal = event.results[event.results.length - 1]?.isFinal;
+    if (isFinal && captured && !handled) {
+      handled = true;
+      stopPushToTalk();
+      const wake = extractWakeCommand(captured);
+      const cmd = wake.woken && wake.command ? wake.command : captured;
+      executeJarvisCommand(cmd);
+    }
+  };
+
+  pttRecognition.onerror = (event) => {
+    stopPushToTalk();
+    if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+      setJarvisOrb("standby", "Mic Blocked", "Grant microphone access in the opened tab");
+      chrome.tabs.create({ url: chrome.runtime.getURL("mic_grant.html") });
+    } else if (event.error === "audio-capture") {
+      setJarvisOrb("standby", "No Microphone", "Check that a microphone is connected");
+    } else if (event.error === "no-speech") {
+      setJarvisOrb(state.jarvisEnabled ? "listening" : "standby", "No speech heard", "Click Talk (or Alt+J) and try again");
+    } else if (event.error !== "aborted") {
+      setJarvisOrb("standby", "Voice error", `Error: ${event.error}`);
+    }
+    if (state.jarvisEnabled) resumeJarvisSoon(600);
+  };
+
+  pttRecognition.onend = () => {
+    const leftover = captured;
+    stopPushToTalk();
+    if (!handled && leftover) {
+      handled = true;
+      const wake = extractWakeCommand(leftover);
+      executeJarvisCommand(wake.woken && wake.command ? wake.command : leftover);
+    } else if (!handled) {
+      setJarvisOrb(state.jarvisEnabled ? "listening" : "standby", state.jarvisEnabled ? "Jarvis Listening" : "Jarvis Standby");
+      if (state.jarvisEnabled) resumeJarvisSoon(500);
+    }
+  };
+
+  try {
+    pttRecognition.start();
+  } catch (err) {
+    stopPushToTalk();
+    setJarvisOrb("standby", "Mic error", err.message);
+  }
+}
+
+async function setJarvisEnabled(enabled) {
+  state.jarvisEnabled = Boolean(enabled);
+  await chrome.storage.local.set({ jarvisEnabled: state.jarvisEnabled });
+  if (state.jarvisEnabled) {
+    stopVoice();
+    playChime("wake");
+    jarvisCommandWindowUntil = Date.now() + 8000;
+    setJarvisOrb("listening", "Jarvis Listening", 'Say any command (or "Hey Jarvis, …")');
+    startJarvisLoop();
+    toast('Jarvis mode ON — speak a command now or say "Hey Jarvis, …"');
+  } else {
+    jarvisCommandWindowUntil = 0;
+    stopJarvisLoop();
+    stopSpeech();
+    setJarvisOrb("standby", "Jarvis Standby", 'Click orb to enable "Hey Jarvis" / "Hey Cloak"');
+    toast("Jarvis mode OFF");
+  }
 }
 
 $("task-input").addEventListener("input", (e) => checkTaskForSecretHint(e.target.value));
@@ -1062,7 +1650,19 @@ function toggleVoice() {
 
 // -- Event bindings -------------------------------------------------------- //
 
-$("btn-voice").addEventListener("click", toggleVoice);
+$("jarvis-orb").addEventListener("click", startPushToTalk);
+$("btn-jarvis-talk").addEventListener("click", startPushToTalk);
+$("btn-jarvis-toggle").addEventListener("click", () => setJarvisEnabled(!state.jarvisEnabled));
+document.addEventListener("keydown", (e) => {
+  if (e.altKey && (e.key === "j" || e.key === "J")) {
+    e.preventDefault();
+    startPushToTalk();
+  }
+});
+$("btn-voice").addEventListener("click", () => {
+  if (state.jarvisEnabled) stopJarvisLoop();
+  toggleVoice();
+});
 $("btn-appr-voice").addEventListener("click", () => {
   if (apprVoiceListening) stopApprovalVoice();
   else if (state.pendingApproval) startApprovalVoice(state.pendingApproval);
@@ -1088,8 +1688,38 @@ $("btn-stop").addEventListener("click", () => {
   toast("Stopping after current step…");
 });
 $("btn-inspect").addEventListener("click", inspectCurrentTab);
+$("live-privacy-pill")?.addEventListener("click", () => switchTab("privacy"));
 $("btn-clear-log").addEventListener("click", () => {
-  $("activity-log").innerHTML = `<div class="empty-state">Log cleared.</div>`;
+  $("activity-log").innerHTML = welcomeHtml;
+  bindStarterChips();
+});
+
+function bindStarterChips() {
+  document.querySelectorAll(".starter-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      if (chip.dataset.action === "inspect") {
+        inspectCurrentTab();
+        return;
+      }
+      if (chip.dataset.prompt) {
+        $("task-input").value = chip.dataset.prompt;
+        runAgent();
+      }
+    });
+  });
+}
+
+// Auto-grow composer textarea & Enter to send (Shift+Enter for newline).
+$("task-input").addEventListener("input", () => {
+  const ta = $("task-input");
+  ta.style.height = "auto";
+  ta.style.height = `${Math.min(110, ta.scrollHeight)}px`;
+});
+$("task-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    if (!state.running) $("btn-run").click();
+  }
 });
 $("btn-goto-settings").addEventListener("click", () => switchTab("settings"));
 $("toggle-overlay").addEventListener("change", async (e) => {
@@ -1230,7 +1860,12 @@ chrome.tabs.onUpdated?.addListener((_id, info) => {
 
 // -- Boot ------------------------------------------------------------------ //
 (async () => {
+  welcomeHtml = $("activity-log").innerHTML;
+  bindStarterChips();
   await loadPrefs();
   await refreshTabHost();
   await connectBridge(true);
+  if (state.jarvisEnabled) {
+    setJarvisOrb("standby", "Ready", "Click orb to resume Auto wake word");
+  }
 })();

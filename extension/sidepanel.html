@@ -7,15 +7,16 @@
   <link rel="stylesheet" href="sidepanel.css" />
 </head>
 <body>
+  <!-- Slim App Header -->
   <header class="topbar">
     <div class="brand">
       <div class="shield-logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
           <path d="M9 12l2 2 4-4"/>
         </svg>
       </div>
-      <div>
+      <div class="min0">
         <div class="brand-name">CloakAgent</div>
         <div class="brand-sub" id="origin-badge">Checking tab…</div>
       </div>
@@ -26,8 +27,9 @@
     </div>
   </header>
 
+  <!-- Clean Segmented Navigation -->
   <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="agent" role="tab">Agent</button>
+    <button class="tab active" data-tab="agent" role="tab">Chat</button>
     <button class="tab" data-tab="privacy" role="tab">Privacy</button>
     <button class="tab" data-tab="vault" role="tab">Vault</button>
     <button class="tab" data-tab="settings" role="tab">Settings</button>
@@ -36,65 +38,59 @@
   <div id="toast" class="toast hidden" role="status"></div>
 
   <main class="content">
-    <!-- ==================== AGENT TAB ==================== -->
-    <section id="tab-agent" class="pane active">
-      <div class="card">
-        <div class="row between mb-xs">
-          <label class="label m0" for="task-input">Browser Task</label>
-          <span class="tiny muted" id="voice-status"></span>
+    <!-- ==================== CHAT / AGENT TAB ==================== -->
+    <section id="tab-agent" class="pane pane-chat active">
+      <!-- Compact Live Voice + Privacy Shield Bar -->
+      <div class="status-bar">
+        <button id="jarvis-orb" class="jarvis-orb standby" type="button" title="Click to talk (Alt+J)" aria-label="Talk to CloakAgent">
+          <span class="orb-ring"></span>
+          <span class="orb-core"></span>
+        </button>
+        <div class="status-bar-text min0 flex-1">
+          <div class="row gap-xs">
+            <span class="strong status-title" id="jarvis-state-label">Ready</span>
+            <span class="badge badge-muted tiny-badge" id="jarvis-mode-pill">OFF</span>
+          </div>
+          <div class="tiny muted ellipsis" id="jarvis-heard">Click orb or press Alt+J to speak</div>
         </div>
-        <div class="prompt-wrap">
-          <textarea id="task-input" rows="2" placeholder="Type or click the mic to speak a task…"></textarea>
-          <button id="btn-voice" class="mic-btn" type="button" title="Speak task (voice control)" aria-label="Voice input">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/>
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-              <line x1="12" y1="19" x2="12" y2="22"/>
+        <button id="live-privacy-pill" class="shield-pill" type="button" title="Open Privacy Inspector">
+          <span id="shield-pill-text">Protected</span>
+        </button>
+        <button id="btn-jarvis-toggle" class="chip-btn" type="button" title="Toggle always-on Hey Jarvis wake word">Auto</button>
+      </div>
+
+      <div id="connect-banner" class="connect-strip hidden">
+        <span>Bridge offline — run <code>cloakagent serve</code></span>
+        <button class="link-btn strong" id="btn-goto-settings">Settings</button>
+      </div>
+
+      <!-- Scrollable Conversation Thread -->
+      <div id="activity-log" class="chat-thread">
+        <div class="welcome-state" id="welcome-state">
+          <div class="welcome-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="M9 12l2 2 4-4"/>
             </svg>
-          </button>
+          </div>
+          <h1 class="welcome-title">Private Browser Agent</h1>
+          <p class="welcome-sub">Ask me to browse, fill forms, compose emails, or summarize this page. Sensitive data stays on your device.</p>
+          <div class="starter-grid">
+            <button type="button" class="starter-chip" data-prompt="Summarize the key points on this page">Summarize this page</button>
+            <button type="button" class="starter-chip" data-action="inspect">Inspect privacy</button>
+            <button type="button" class="starter-chip" data-prompt="Open YouTube and search for lo-fi music">Open YouTube &amp; search</button>
+            <button type="button" class="starter-chip" data-prompt="Open email and compose a mail">Compose an email</button>
+          </div>
         </div>
-        <div id="task-secret-warning" class="secret-warn hidden">
-          Don't type or speak passwords in the task box — it is sent to the LLM. Save them in <strong>Vault</strong> and say <code>[PASSWORD_1]</code>.
-        </div>
-        <div class="row gap-sm mt-sm">
-          <button id="btn-run" class="btn btn-primary flex-1">Run Agent</button>
-          <button id="btn-stop" class="btn btn-danger hidden">Stop</button>
-          <button id="btn-inspect" class="btn btn-secondary" title="Scan page privacy without calling any LLM">Inspect</button>
-        </div>
-        <div class="row between mt-sm toggle-row">
-          <label class="switch-label">
-            <input type="checkbox" id="toggle-overlay" checked />
-            <span>Highlight privacy boundary on page</span>
-          </label>
-          <span class="muted tiny" id="step-counter">Idle</span>
-        </div>
-        <div class="row between mt-xs toggle-row">
-          <label class="switch-label">
-            <input type="checkbox" id="toggle-voice-auto" />
-            <span>Hands-free voice (run &amp; approvals)</span>
-          </label>
-          <span class="tiny muted" id="appr-hint"></span>
-        </div>
-        <p id="voice-privacy-note" class="tiny muted mt-xs">Voice uses Chrome's speech recognition, which may send your audio to Google. Never say a password aloud.</p>
       </div>
 
-      <div class="pipeline" id="pipeline-strip" aria-label="Privacy pipeline stages">
-        <span data-stage="observe">Observe</span>
-        <span data-stage="detect">Detect</span>
-        <span data-stage="cloak">Cloak</span>
-        <span data-stage="minimize">Minimize</span>
-        <span data-stage="boundary">Boundary</span>
-        <span data-stage="llm">LLM</span>
-        <span data-stage="policy">Policy</span>
-        <span data-stage="execute">Execute</span>
-      </div>
-
-      <div id="approval-card" class="card approval-card hidden">
+      <!-- Inline Approval Card (shown directly in chat flow when needed) -->
+      <div id="approval-card" class="approval-card hidden">
         <div class="row between">
           <span class="badge badge-warn">Approval Required</span>
           <span class="badge badge-muted" id="appr-tier">EGRESS</span>
         </div>
-        <div class="appr-grid mt-sm">
+        <div class="appr-grid mt-xs">
           <span class="k">Action</span><span class="v mono" id="appr-action"></span>
           <span class="k">Target</span><span class="v" id="appr-target"></span>
           <span class="k">Origin</span><span class="v mono" id="appr-origin"></span>
@@ -102,45 +98,88 @@
           <span class="k">Protected</span><span class="v" id="appr-cats"></span>
           <span class="k">Model</span><span class="v muted" id="appr-reasoning"></span>
         </div>
-        <p class="tiny muted mt-sm">Values stay encrypted locally and are never displayed or sent to the LLM.</p>
         <div class="row between mt-xs appr-voice-row">
           <span class="tiny muted" id="appr-voice-status">Say "allow once", "session", "24h", or "deny"</span>
-          <button id="btn-appr-voice" class="btn btn-secondary btn-sm" type="button" title="Listen for approval command">Mic</button>
+          <button id="btn-appr-voice" class="chip-btn" type="button">Mic</button>
         </div>
-        <p class="tiny muted mt-xs">Mic audio may be sent to Google by Chrome's speech recognition.</p>
-        <div class="row gap-xs mt-sm wrap">
-          <button class="btn btn-primary btn-sm" data-appr="once">Allow Once</button>
+        <div class="row gap-xs mt-xs wrap">
+          <button class="btn btn-primary btn-sm flex-1" data-appr="once">Allow Once</button>
           <button class="btn btn-secondary btn-sm" data-appr="session" id="btn-appr-session">Session</button>
           <button class="btn btn-secondary btn-sm" data-appr="day" id="btn-appr-day">24h</button>
           <button class="btn btn-danger btn-sm" data-appr="deny">Deny</button>
         </div>
       </div>
 
-      <div id="connect-banner" class="card warn-card hidden">
-        <div class="strong">Local bridge not connected</div>
-        <p class="tiny muted mt-xs">Start it in your terminal with <code>cloakagent serve</code>, then paste the pairing token in Settings.</p>
-        <button class="btn btn-secondary btn-sm mt-sm" id="btn-goto-settings">Open Settings</button>
+      <!-- Ultra-slim Pipeline Progress Strip -->
+      <div class="pipeline" id="pipeline-strip" aria-label="Privacy pipeline stages">
+        <span data-stage="observe" title="Observe DOM locally">Obs</span>
+        <span data-stage="detect" title="Detect sensitive data">Det</span>
+        <span data-stage="cloak" title="Cloak with placeholders">Clk</span>
+        <span data-stage="minimize" title="Minimize tokens">Min</span>
+        <span data-stage="boundary" title="Fail-closed boundary re-scan">Gate</span>
+        <span data-stage="llm" title="Remote LLM reasoning">LLM</span>
+        <span data-stage="policy" title="Local policy check">Pol</span>
+        <span data-stage="execute" title="Execute on tab">Run</span>
       </div>
 
-      <div class="card">
-        <div class="row between mb-xs">
-          <span class="label m0">Activity Log</span>
+      <!-- Floating Bottom Composer -->
+      <div class="composer-wrap">
+        <div id="task-secret-warning" class="secret-warn hidden">
+          Don't put passwords or cards in chat — save them in <strong>Vault</strong> and use <code>[PASSWORD_1]</code>.
+        </div>
+        <div class="composer">
+          <textarea id="task-input" rows="1" placeholder="Ask CloakAgent to do anything in Chrome…"></textarea>
+          <div class="composer-actions">
+            <button id="btn-inspect" class="icon-btn" type="button" title="Inspect page privacy (no LLM call)" aria-label="Inspect privacy">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              </svg>
+            </button>
+            <button id="btn-jarvis-talk" class="icon-btn" type="button" title="Push-to-talk (Alt+J)" aria-label="Talk">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                <line x1="12" y1="19" x2="12" y2="22"/>
+              </svg>
+            </button>
+            <button id="btn-voice" class="icon-btn hidden" type="button" aria-label="Dictate"></button>
+            <button id="btn-run" class="send-btn" type="button" title="Run agent (Enter)" aria-label="Run agent">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="19" x2="12" y2="5"/>
+                <polyline points="5 12 12 5 19 12"/>
+              </svg>
+            </button>
+            <button id="btn-stop" class="send-btn stop hidden" type="button" title="Stop agent" aria-label="Stop agent">
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor">
+                <rect x="4" y="4" width="16" height="16" rx="3"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="composer-meta">
+          <label class="switch-label">
+            <input type="checkbox" id="toggle-overlay" checked />
+            <span>Overlay</span>
+          </label>
+          <label class="switch-label">
+            <input type="checkbox" id="toggle-voice-auto" />
+            <span>Voice replies</span>
+          </label>
+          <span class="muted tiny" id="step-counter">Idle</span>
           <button id="btn-clear-log" class="link-btn tiny">Clear</button>
         </div>
-        <div id="activity-log" class="log-list">
-          <div class="empty-state">Run a task or click <strong>Inspect</strong> to see CloakAgent enforce privacy live on this tab.</div>
-        </div>
+        <span class="hidden" id="voice-status"></span>
       </div>
     </section>
 
     <!-- ==================== PRIVACY TAB ==================== -->
-    <section id="tab-privacy" class="pane">
+    <section id="tab-privacy" class="pane pane-scroll">
       <div id="boundary-banner" class="boundary-banner neutral">
         <div class="row between">
           <span class="strong" id="boundary-title">No scan yet</span>
           <span class="mono tiny" id="boundary-mode">ENFORCED</span>
         </div>
-        <div class="tiny" id="boundary-sub">Click Inspect on the Agent tab (or run a step) to inspect what crosses the boundary.</div>
+        <div class="tiny" id="boundary-sub">Click the shield icon in Chat (or run a task) to inspect what crosses the boundary.</div>
       </div>
 
       <div class="stats-grid mt-sm">
@@ -154,11 +193,11 @@
         </div>
         <div class="stat-card">
           <div class="stat-val accent" id="stat-reduction">—</div>
-          <div class="stat-lbl">Tokens Saved</div>
+          <div class="stat-lbl">Saved</div>
         </div>
         <div class="stat-card">
           <div class="stat-val" id="stat-elements">—</div>
-          <div class="stat-lbl">Elements Sent</div>
+          <div class="stat-lbl">Sent</div>
         </div>
       </div>
 
@@ -215,7 +254,7 @@
     </section>
 
     <!-- ==================== VAULT & POLICY TAB ==================== -->
-    <section id="tab-vault" class="pane">
+    <section id="tab-vault" class="pane pane-scroll">
       <div class="card">
         <div class="row between">
           <div>
@@ -277,7 +316,7 @@
     </section>
 
     <!-- ==================== SETTINGS TAB ==================== -->
-    <section id="tab-settings" class="pane">
+    <section id="tab-settings" class="pane pane-scroll">
       <div class="card">
         <span class="label">Local Bridge Connection</span>
         <div class="stack gap-xs mt-xs">

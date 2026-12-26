@@ -40,6 +40,7 @@ from cloakagent.core.agent import DETECTION_PROFILES
 from cloakagent.core.errors import (
     BoundaryViolation,
     LLMError,
+    LLMOutputError,
     VaultAccessDenied,
     VaultError,
 )
@@ -156,6 +157,7 @@ class _ActiveSession:
     approvals_requested: int = 0
     pending: _PendingAction | None = None
     last_context: SanitizedContext | None = None
+    recent_actions: list[tuple[str, str, str, str, str]] = field(default_factory=list)
 
 
 class BridgeService:
@@ -488,7 +490,7 @@ class BridgeService:
 
             boundary = PrivacyBoundary(pipeline, mode=BoundaryMode.ENFORCED)
             boundary.known_values = vault.seeded_values_in
-            minimizer = Minimizer(strategy, top_k=25)
+            minimizer = Minimizer(strategy, top_k=60, text_lines=10)
 
             obs = self._observation_from_body(body)
             report = self._run_privacy_stages(
@@ -502,6 +504,7 @@ class BridgeService:
                 minimizer=minimizer,
                 history=[],
                 notes=[],
+                raw_tabs=list(body.get("tabs") or []),
             )
             return {"privacy_report": report["privacy_report"]}
 
@@ -547,7 +550,7 @@ class BridgeService:
 
             boundary = PrivacyBoundary(pipeline, mode=BoundaryMode.ENFORCED)
             boundary.known_values = vault.seeded_values_in
-            minimizer = Minimizer(strategy, top_k=25)
+            minimizer = Minimizer(strategy, top_k=60, text_lines=10)
             engine = PolicyEngine(self.policy, vault)
 
             task_id = f"ext-{time.strftime('%H%M%S')}-{uuid.uuid4().hex[:4]}"
@@ -632,6 +635,7 @@ class BridgeService:
                 minimizer=session.minimizer,
                 history=session.history,
                 notes=session.notes,
+                raw_tabs=list(body.get("tabs") or []),
             )
             session.notes.clear()
 
@@ -692,9 +696,13 @@ class BridgeService:
             session.last_context = context
 
             # Call the configured LLM backend (accepts ONLY SanitizedContext).
+            # Retry once on transient malformed JSON from fast models.
             try:
                 with audit.timed(Stage.LLM_RESPONSE, step) as rec:
-                    llm_result = session.adapter.propose(context)
+                    try:
+                        llm_result = session.adapter.propose(context)
+                    except LLMOutputError:
+                        llm_result = session.adapter.propose(context)
                     rec.update(llm_result.audit_view())
             except LLMError as exc:
                 audit.record(
@@ -721,6 +729,40 @@ class BridgeService:
                 }
 
             proposal = llm_result.proposal
+            live_origin = obs.host.lower()
+            # Anti-loop guard: detect repeated identical actions (including URL!)
+            # and stop redundant re-navigation to a host that is already open.
+            sig = (
+                live_origin,
+                str(proposal.action),
+                str(proposal.ref or ""),
+                str(proposal.value or "")[:40],
+                str(proposal.url or "")[:80],
+            )
+            session.recent_actions.append(sig)
+            if len(session.recent_actions) > 8:
+                session.recent_actions = session.recent_actions[-8:]
+            repeats = session.recent_actions.count(sig)
+            if (
+                proposal.action is ActionType.NAVIGATE
+                and proposal.url
+                and _host_of(proposal.url)
+                and _host_of(proposal.url) == live_origin
+            ):
+                session.notes.append(
+                    f"You are ALREADY on {live_origin}. Do NOT call `navigate` to "
+                    f"{live_origin} again — if the user only asked to open it, "
+                    "return `done`; otherwise interact with ELEMENTS on this page."
+                )
+            elif repeats >= 2 and not proposal.is_terminal:
+                session.notes.append(
+                    f"Loop warning: you already tried `{proposal.action}`"
+                    + (f" on {proposal.ref}" if proposal.ref else "")
+                    + f" {repeats} times on {live_origin or 'this tab'}. "
+                    "Do NOT repeat it again — try scrolling, pressing Enter, "
+                    "waiting, or picking a different element."
+                )
+
             decision = session.engine.evaluate(proposal, context)
             audit.record(
                 Stage.POLICY,
@@ -735,7 +777,6 @@ class BridgeService:
                 },
             )
 
-            live_origin = obs.host.lower()
             llm_meta = {
                 "model": llm_result.model,
                 "input_tokens": llm_result.input_tokens,
@@ -996,7 +1037,14 @@ class BridgeService:
             )
             session.engine.record_action(origin)
             desc = f"{action} {ref}".strip() if ref else action
-            session.history.append(f"{desc} -> {'ok' if ok else 'failed'}")
+            host_tag = f" ({origin})" if origin else ""
+            note = f" -> {'ok' if ok else 'failed'}"
+            if detail and detail not in ("ok", "clicked", "failed"):
+                note += f" [{detail[:60]}]"
+            session.history.append(f"{desc}{host_tag}{note}")
+            # Keep history window compact for long tasks.
+            if len(session.history) > 12:
+                session.history = session.history[-12:]
             if not ok:
                 session.notes.append(f"Your previous action did not succeed: {detail}")
             return {"ok": True}
@@ -1115,6 +1163,7 @@ class BridgeService:
         minimizer: Minimizer,
         history: list[str],
         notes: list[str],
+        raw_tabs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         scan = pipeline.scan(obs)
@@ -1126,6 +1175,20 @@ class BridgeService:
 
         t2 = time.perf_counter()
         context = minimizer.select(manifest, task, step, history=history, notes=notes)
+        if raw_tabs:
+            sanitized_tabs: list[str] = []
+            for tab in raw_tabs[:12]:
+                tref = str(tab.get("ref") or "").strip()
+                if not tref:
+                    continue
+                thost = _host_of(str(tab.get("url") or "")) or "browser"
+                raw_title = str(tab.get("title") or "").strip()[:80]
+                dets, _ = pipeline.scan_text(raw_title, source="dom", field=f"tab:{tref}")
+                safe_title = cloaker.cloak_text(raw_title, dets) or "(untitled)"
+                mark = " (active)" if tab.get("active") else ""
+                sanitized_tabs.append(f"{tref}{mark}: {safe_title} ({thost})")
+            if sanitized_tabs:
+                context = context.model_copy(update={"open_tabs": sanitized_tabs})
         minimize_ms = (time.perf_counter() - t2) * 1000.0
 
         # Compute raw baseline token estimate (uncloaked DOM + all elements).

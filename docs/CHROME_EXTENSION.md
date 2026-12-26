@@ -58,7 +58,13 @@ The policy comes from `--policy`, else `./policy.yaml`, else `~/.cloakagent/poli
 
 ## 5. What you can do in the Side Panel
 
-- **Agent tab**: Enter a task for your active Chrome tab, toggle the **on-page privacy overlay**, watch the 8-stage pipeline strip light up (`Observe → Detect → Cloak → Minimize → Boundary → LLM → Policy → Execute`), and approve/deny sensitive or credential actions inline (`Allow Once`, `Session`, `24h`, `Deny`).
+- **Agent tab**:
+  - **Jarvis Mode (wake-word voice control)**: Click the glowing orb (or **Enable**) and say **`"Hey Jarvis, ..."`** (or **`"Hey Cloak, ..."`**) to control the browser completely hands-free:
+    - Navigation & tabs: `"new tab"`, `"close tab"`, `"next tab"`, `"previous tab"`, `"switch to youtube"`, `"go back"`, `"go forward"`, `"reload"`, `"scroll top / bottom / up / down"`, `"search for <query>"`, `"open github.com"` (or `"open github.com in new tab"`)
+    - UI & privacy: `"inspect page"`, `"status"`, `"open privacy tab"`, `"open vault"`, `"open settings"`, `"hide / show overlay"`, `"clear task"`, `"stop"`
+    - Full AI agent: any other spoken request runs through the privacy-preserving agent loop (refuses spoken passwords/card numbers!)
+    - Spoken approvals: reads out tier/origin/category (never secret values) and accepts `"allow once"`, `"session"`, `"24 hours"`, or `"deny"`
+  - Text prompt + mic button, toggleable **on-page privacy overlay**, 8-stage live pipeline strip (`Observe → Detect → Cloak → Minimize → Boundary → LLM → Policy → Execute`), and inline **Approval Card**.
   - A task stays on the tab it started on. You can use other tabs meanwhile; they are never read or typed into. The task stops if you close its tab, and it does not follow links that open in a new tab.
   - A `Session` approval ends with the task. A `24h` approval lasts until it expires or you revoke it.
   - **Voice is optional and not local.** Chrome's speech recognition may send your microphone audio to Google. Never say a password aloud; the buttons do everything voice does. To approve by voice, say just the choice ("allow once", "session", "24 hours"). Anything with "no", "not" or "don't" denies.

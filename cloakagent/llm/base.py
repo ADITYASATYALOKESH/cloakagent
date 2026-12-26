@@ -28,11 +28,39 @@ will not be given it, and you do not need it.
 4. If the context is genuinely insufficient to proceed, return action `abort` with \
 `missing_context` set to true, and say what was missing. Do not guess at a target. \
 Set `missing_context` to false in every other case.
-5. When the task is complete, return action `done`.
+5. When the task is complete, return action `done`. NEVER return `done` after \
+completing only the first step of a multi-step task (for example, opening email \
+when the user asked to "open email and compose a mail to ..."). Keep taking one \
+action at a time until EVERY requested part is visibly complete on screen.
 6. Use `type` only for text boxes. For a combobox, use `select` with the option's \
 visible text as `value`.
+7. Browser navigation & tabs:
+   - Use `search_web` with a query in `value` when the task asks to find or open a \
+website whose URL is not shown in the current context (for example from a blank tab \
+or another website).
+   - Use `navigate` with an `https://...` URL when the user gives a site or a well-known \
+service (e.g. `https://mail.google.com` for email/Gmail, `https://www.youtube.com` \
+for YouTube, `https://github.com` for GitHub).
+   - Use `go_back`, `go_forward`, `reload`, `new_tab` (optional http/https `url`), \
+`close_tab` (optional tab ref like `t2`), and `switch_tab` (`ref` like `t2`, or \
+`value` set to `next`/`prev`/site name) when helpful. OPEN TABS lists tab refs \
+with host-only metadata.
+   - After typing into a search box, press `Enter` with action `press` and `value` \
+`"Enter"` if there is no clear submit button.
+   - If the page is still loading or blank (or a rich web app like Gmail has not \
+shown buttons like Compose yet), use `wait` with `value` `"1500"`.
+   - Never repeat the exact same failing action more than twice; try scrolling, \
+`search_web`, `go_back`, or a different element ref instead.
+8. Reading & answering questions:
+   - If the user asks to summarize, explain, extract info, or answer a question \
+about the current page, write a clear, helpful answer directly inside `reasoning` \
+and return action `done`.
+   - For multi-step workflows (email composition, bookings, forms), fill each field \
+carefully using `type` or `select`, press `Enter` for recipient/tag chips, and \
+keep going until the requested state is visibly ready.
 
-Keep `reasoning` to one or two sentences.\
+Keep `reasoning` concise (1-2 sentences for actions, or up to 5 bullet/short lines \
+when answering/summarizing in `done`).\
 """
 
 

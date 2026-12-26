@@ -7,8 +7,14 @@
 //   - Executes approved actions by stamped ref only; never quotes typed values in errors.
 
 (() => {
-  if (window.__CLOAKAGENT_LOADED__) return;
-  window.__CLOAKAGENT_LOADED__ = true;
+  // Always replace any orphaned listener left behind after an extension reload.
+  // Keeping a blind boolean guard caused newly injected scripts to exit early
+  // while the old listener was dead, leaving already-open tabs unreadable.
+  if (typeof window.__CLOAKAGENT_CLEANUP__ === "function") {
+    try {
+      window.__CLOAKAGENT_CLEANUP__();
+    } catch (_) {}
+  }
 
   const STAMP_ATTR = "data-cloakagent-ref";
   const OVERLAY_ID = "__cloakagent_overlay_root__";
@@ -36,8 +42,11 @@
     "[role=tab]",
     "[role=menuitem]",
     "[role=switch]",
+    "[role=option]",
+    "[role=combobox]",
     "[contenteditable=true]",
     "[onclick]",
+    "[data-tooltip]",
     '[tabindex]:not([tabindex="-1"])',
   ].join(",");
 
@@ -92,6 +101,16 @@
     if (wrapping) return (wrapping.innerText || wrapping.textContent || "").trim();
     const text = (el.innerText || el.textContent || "").trim();
     if (text) return text;
+    if (el.tagName.toLowerCase() === "input") {
+      const t = (el.getAttribute("type") || "").toLowerCase();
+      if ((t === "submit" || t === "button" || t === "reset") && el.value) {
+        return String(el.value).trim();
+      }
+    }
+    const img = el.querySelector && el.querySelector("img[alt]");
+    if (img && img.getAttribute("alt")) return img.getAttribute("alt").trim();
+    const tooltip = el.getAttribute("data-tooltip") || el.getAttribute("data-label");
+    if (tooltip) return tooltip.trim();
     const ph = el.getAttribute("placeholder");
     if (ph) return ph.trim();
     const title = el.getAttribute("title");
@@ -356,14 +375,22 @@
   function executeCommand(cmd) {
     const action = (cmd.action || "").toLowerCase();
     if (action === "scroll") {
-      const raw = String(cmd.value || "");
+      const raw = String(cmd.value || "").trim().toLowerCase();
+      if (raw === "top") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return { ok: true, detail: "scrolled to top" };
+      }
+      if (raw === "bottom") {
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+        return { ok: true, detail: "scrolled to bottom" };
+      }
       let amount = 600;
-      if (/^-?\d+$/.test(raw.trim())) {
-        amount = parseInt(raw.trim(), 10);
-      } else if (raw.toLowerCase().includes("up")) {
+      if (/^-?\d+$/.test(raw)) {
+        amount = parseInt(raw, 10);
+      } else if (raw.includes("up")) {
         amount = -600;
       }
-      window.scrollBy({ top: amount, behavior: "instant" });
+      window.scrollBy({ top: amount, behavior: "smooth" });
       return { ok: true, detail: `scrolled ${amount}px` };
     }
 
@@ -387,6 +414,11 @@
     flashTarget(el);
 
     if (action === "click") {
+      try {
+        el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+        el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+      } catch (_) {}
       el.click();
       return { ok: true, detail: "clicked" };
     }
@@ -457,19 +489,52 @@
     return { ok: false, detail: `Unsupported action: ${action}` };
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  function waitForDomQuiet(quietMs = 350, capMs = 2000) {
+    return new Promise((resolve) => {
+      if (!document.body) {
+        resolve();
+        return;
+      }
+      let timer = setTimeout(done, quietMs);
+      const hard = setTimeout(done, capMs);
+      const obs = new MutationObserver(() => {
+        clearTimeout(timer);
+        timer = setTimeout(done, quietMs);
+      });
+      try {
+        obs.observe(document.body, { childList: true, subtree: true, attributes: false });
+      } catch (_) {
+        done();
+        return;
+      }
+      function done() {
+        obs.disconnect();
+        clearTimeout(timer);
+        clearTimeout(hard);
+        resolve();
+      }
+    });
+  }
+
+  const onMessage = (msg, _sender, sendResponse) => {
     if (msg.type === "CLOAK_PING") {
       sendResponse({ ok: true });
       return;
     }
     if (msg.type === "CLOAK_OBSERVE") {
-      try {
-        const obs = collectObservation();
-        sendResponse(obs);
-      } catch (_) {
-        sendResponse({ title: document.title || "", dom_text: "", elements: [] });
-      }
-      return;
+      const doObserve = async () => {
+        try {
+          if (msg.settle !== false) {
+            await waitForDomQuiet(350, 2000);
+          }
+          const obs = collectObservation();
+          sendResponse(obs);
+        } catch (_) {
+          sendResponse({ title: document.title || "", dom_text: "", elements: [] });
+        }
+      };
+      doObserve();
+      return true;
     }
     if (msg.type === "CLOAK_OVERLAY") {
       overlayEnabled = Boolean(msg.enabled);
@@ -491,5 +556,14 @@
       }
       return;
     }
-  });
+  };
+  chrome.runtime.onMessage.addListener(onMessage);
+  window.__CLOAKAGENT_CLEANUP__ = () => {
+    try {
+      chrome.runtime.onMessage.removeListener(onMessage);
+    } catch (_) {}
+    window.removeEventListener("scroll", scheduleOverlay);
+    window.removeEventListener("resize", scheduleOverlay);
+    removeOverlay();
+  };
 })();

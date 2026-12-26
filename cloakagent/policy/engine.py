@@ -24,12 +24,19 @@ _BASE_TIER: dict[ActionType, RiskTier] = {
     ActionType.NAVIGATE: RiskTier.READ,
     ActionType.SCROLL: RiskTier.READ,
     ActionType.WAIT: RiskTier.READ,
+    ActionType.GO_BACK: RiskTier.READ,
+    ActionType.GO_FORWARD: RiskTier.READ,
+    ActionType.RELOAD: RiskTier.READ,
+    ActionType.NEW_TAB: RiskTier.READ,
+    ActionType.SWITCH_TAB: RiskTier.READ,
+    ActionType.SEARCH_WEB: RiskTier.READ,
     ActionType.DONE: RiskTier.READ,
     ActionType.ABORT: RiskTier.READ,
     ActionType.CLICK: RiskTier.WRITE,
     ActionType.TYPE: RiskTier.WRITE,
     ActionType.SELECT: RiskTier.WRITE,
     ActionType.PRESS: RiskTier.WRITE,
+    ActionType.CLOSE_TAB: RiskTier.WRITE,
     ActionType.SUBMIT: RiskTier.SENSITIVE,
     ActionType.UPLOAD: RiskTier.SENSITIVE,
 }
@@ -142,6 +149,17 @@ class PolicyEngine:
                 disposition=Disposition.DENY,
                 tier=tier,
                 reason="Only http and https addresses can be opened.",
+                rule="not_a_web_url",
+            )
+        if (
+            proposal.action is ActionType.NEW_TAB
+            and proposal.url
+            and not is_web_url(proposal.url)
+        ):
+            return PolicyDecision(
+                disposition=Disposition.DENY,
+                tier=tier,
+                reason="Only http and https addresses can be opened in a new tab.",
                 rule="not_a_web_url",
             )
         return None
@@ -272,10 +290,12 @@ class PolicyEngine:
         A navigate targets its destination; everything else targets the page the
         agent is already on.
         """
-        if proposal.action is ActionType.NAVIGATE and proposal.url:
+        if proposal.action in (ActionType.NAVIGATE, ActionType.NEW_TAB) and proposal.url:
             from urllib.parse import urlparse
 
             return urlparse(proposal.url).netloc.lower()
+        if proposal.action is ActionType.SEARCH_WEB:
+            return "www.google.com"
         return context.url_host.lower()
 
     # -- bookkeeping ------------------------------------------------------- #
