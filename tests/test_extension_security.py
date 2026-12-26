@@ -48,7 +48,10 @@ BACKGROUND_STUB = LISTENER_STUB + """
 window.chrome = {
   sidePanel: { setPanelBehavior: async () => {} },
   runtime: { onMessage: { addListener: (f) => window.__listeners.push(f) } },
-  scripting: { executeScript: async ({ target }) => pyInject(target.tabId) },
+  scripting: {
+    executeScript: async ({ target, func }) =>
+      func ? pyRunInTab(target.tabId, String(func)) : pyInject(target.tabId),
+  },
   tabs: {
     query: async () => [await pyActiveTab()],
     get: async (id) => {
@@ -56,7 +59,7 @@ window.chrome = {
       if (!tab) throw new Error(`No tab with id: ${id}.`);
       return tab;
     },
-    sendMessage: async (id, msg) => pySendToTab(id, msg),
+    sendMessage: async (id, msg, options) => pySendToTab(id, msg, options?.documentId ?? null),
   },
 };
 """
@@ -111,6 +114,7 @@ class FakeChrome:
     def __init__(self, context: Any, bridge_url: str, token: str) -> None:
         self.bridge_url = bridge_url
         self.after_api_call: Callable[[str], None] = lambda path: None
+        self.after_chrome_call: Callable[[str], None] = lambda name: None
         context.route("**/*", self._serve)
 
         self.tabs: dict[int, Any] = {}
@@ -124,6 +128,7 @@ class FakeChrome:
         self.background.expose_function("pyActiveTab", lambda: self._tab(self.active))
         self.background.expose_function("pyTab", self._tab)
         self.background.expose_function("pyInject", self._inject)
+        self.background.expose_function("pyRunInTab", self._run_in_tab)
         self.background.expose_function("pySendToTab", self._send_to_tab)
         self.background.evaluate("(s) => { (0, eval)(s); }", BACKGROUND_STUB)
         self.background.evaluate(
@@ -141,14 +146,27 @@ class FakeChrome:
         page = self.tabs.get(tab_id)
         if page is None:
             return None
-        return {"id": tab_id, "url": page.url, "title": "", "status": "complete"}
+        info = {"id": tab_id, "url": page.url, "title": "", "status": "complete"}
+        self.after_chrome_call("tabs.get")
+        return info
 
     def _inject(self, tab_id: int) -> None:
         script = CONTENT_STUB + (EXTENSION / "content.js").read_text("utf-8")
         self.tabs[tab_id].evaluate("(s) => { (0, eval)(s); }", script)
 
-    def _send_to_tab(self, tab_id: int, msg: dict[str, Any]) -> Any:
-        return self.tabs[tab_id].evaluate("(m) => window.__deliver(m)", msg)
+    def _run_in_tab(self, tab_id: int, func: str) -> list[dict[str, Any]]:
+        page = self.tabs[tab_id]
+        results = [{"documentId": str(id(page)), "result": page.evaluate(func)}]
+        self.after_chrome_call("executeScript")
+        return results
+
+    def _send_to_tab(self, tab_id: int, msg: dict[str, Any], document_id: str | None) -> Any:
+        page = self.tabs[tab_id]
+        if document_id not in (None, str(id(page))):
+            raise RuntimeError("Could not establish connection. Receiving end does not exist.")
+        reply = page.evaluate("(m) => window.__deliver(m)", msg)
+        self.after_chrome_call(msg["type"])
+        return reply
 
     def send(self, msg: dict[str, Any]) -> Any:
         """Deliver `msg` to the background worker, as the panel does."""
@@ -344,6 +362,25 @@ def test_action_is_refused_unless_tab_and_site_are_confirmed(
 
     assert reply["ok"] is False
     assert chrome.portal_password == ""
+
+
+@pytest.mark.parametrize("moment", ["tabs.get", "CLOAK_PING", "executeScript"])
+def test_password_does_not_follow_the_tab_to_another_page(chrome: FakeChrome, moment: str) -> None:
+    """Going Back can restore a page that was observed earlier, with `e1` still live."""
+    chrome.send({"type": "OBSERVE_TAB", "tabId": 2})
+    chrome.send({"type": "OBSERVE_TAB", "tabId": 1})
+    forum = chrome.tabs[2]
+
+    def tab_goes_back(call: str) -> None:
+        if call == moment:
+            chrome.tabs[1] = forum
+
+    chrome.after_chrome_call = tab_goes_back
+    command = {"action": "type", "ref": "e1", "value": PASSWORD, "origin": PORTAL}
+    reply = chrome.send({"type": "EXECUTE_ACTION", "tabId": 1, "command": command})
+
+    assert chrome.forum_reply == ""
+    assert reply["ok"] is False
 
 
 def test_action_runs_when_tab_and_site_match(chrome: FakeChrome) -> None:

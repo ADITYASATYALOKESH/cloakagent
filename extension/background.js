@@ -50,6 +50,15 @@ async function ensureContentScript(tabId) {
   return true;
 }
 
+// The page in the tab right now: its site, and an id that no later page shares.
+async function currentDocument(tabId) {
+  const [frame] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => location.host,
+  });
+  return { id: frame.documentId, host: frame.result };
+}
+
 async function waitForTabLoad(tabId, timeoutMs = 12000) {
   const tab = await chrome.tabs.get(tabId);
   if (tab.status === "complete") return;
@@ -164,10 +173,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           return;
         }
         await ensureContentScript(tab.id);
-        const execRes = await chrome.tabs.sendMessage(tab.id, {
-          type: "CLOAK_EXECUTE",
-          command: cmd,
-        });
+        // The tab may have moved since it was looked up, even back to a page
+        // whose refs are still live. Send to the checked page or to nothing.
+        const doc = await currentDocument(tab.id);
+        if (!doc.id || doc.host !== cmd.origin) {
+          sendResponse({ ok: false, detail: WRONG_SITE });
+          return;
+        }
+        const execRes = await chrome.tabs.sendMessage(
+          tab.id,
+          { type: "CLOAK_EXECUTE", command: cmd },
+          { documentId: doc.id }
+        );
         sendResponse({
           ok: Boolean(execRes && execRes.ok),
           url: tab.url,
