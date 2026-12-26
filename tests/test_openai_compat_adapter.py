@@ -222,3 +222,29 @@ def test_provider_config_store_encrypts_and_masks_keys(tmp_path, monkeypatch) ->
     assert source == "env"
 
     assert store.delete_api_key("groq") is True
+
+
+def test_openai_key_is_never_sent_to_a_custom_endpoint(tmp_path, monkeypatch) -> None:
+    from cloakagent.llm.settings import ProviderConfigStore
+
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-openai-key")
+    monkeypatch.delenv("OPENAI_COMPAT_API_KEY", raising=False)
+    store = ProviderConfigStore(home=tmp_path, dotenv_paths=[])
+    store.save_config(backend="openai_compat", model="m", base_url="https://third-party.example/v1")
+
+    def key_sent(backend: str) -> str | None:
+        adapter = store.build_adapter(backend=backend)
+        adapter._client = client = _FakeClient([_FakeResponse(401)])
+        with pytest.raises(LLMError):
+            adapter.propose(_sample_context())
+        return client.calls[0]["headers"].get("Authorization")
+
+    assert key_sent("openai_compat") is None
+    # Control: the same key does go to OpenAI itself.
+    assert key_sent("openai") == "Bearer fake-openai-key"
+
+    store.set_api_key("openai_compat", "fake-third-party-key")
+    assert key_sent("openai_compat") == "Bearer fake-third-party-key"
+
+    monkeypatch.setenv("OPENAI_COMPAT_API_KEY", "fake-compat-env-key")
+    assert key_sent("openai_compat") == "Bearer fake-compat-env-key"

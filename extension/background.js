@@ -1,7 +1,14 @@
 // CloakAgent MV3 background service worker.
 // Opens the side panel on icon click, ensures content.js is injected into the
-// active tab, and reads authoritative tab URLs via chrome.tabs so a page or
+// target tab, and reads authoritative tab URLs via chrome.tabs so a page or
 // content script cannot misstate its own origin.
+//
+// An agent run belongs to the tab it started on, so the panel sends that tab's
+// `tabId` with every message of the run. Only one-off requests (Inspect, the
+// overlay switch) leave it out and get the tab in front.
+
+const TAB_CLOSED = "The tab this task started on was closed.";
+const WRONG_SITE = "The tab is no longer on the site this action was approved for.";
 
 chrome.sidePanel
   .setPanelBehavior({ openPanelOnActionClick: true })
@@ -10,6 +17,19 @@ chrome.sidePanel
 async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   return tab || null;
+}
+
+async function getTargetTab(tabId) {
+  if (tabId == null) return getActiveTab();
+  return chrome.tabs.get(tabId).catch(() => null);
+}
+
+function hostFromUrl(url) {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return "";
+  }
 }
 
 function isWebUrl(url) {
@@ -61,9 +81,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return;
       }
 
-      const tab = await getActiveTab();
+      const tab = await getTargetTab(msg.tabId);
       if (!tab || !tab.id) {
-        sendResponse({ ok: false, error: "No active browser tab." });
+        const error = msg.tabId == null ? "No active browser tab." : TAB_CLOSED;
+        sendResponse({ ok: false, error, detail: error });
+        return;
+      }
+
+      if (msg.type === "GET_TAB") {
+        sendResponse({ ok: true, tab: { id: tab.id, url: tab.url || "" } });
         return;
       }
 
@@ -108,6 +134,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
       if (msg.type === "EXECUTE_ACTION") {
         const cmd = msg.command || {};
+        // The command may hold a restored password, so it goes only to the tab
+        // of this run, and only while that tab is on the approved site.
+        if (msg.tabId == null || !cmd.origin || hostFromUrl(tab.url) !== cmd.origin) {
+          sendResponse({ ok: false, detail: WRONG_SITE });
+          return;
+        }
         if (cmd.action === "navigate") {
           if (!isWebUrl(cmd.url)) {
             sendResponse({

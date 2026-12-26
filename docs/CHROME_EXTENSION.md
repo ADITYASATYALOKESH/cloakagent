@@ -33,6 +33,7 @@ Option B — **Environment variables or `.env` file**:
 - `GEMINI_API_KEY` or `GOOGLE_API_KEY` (Google Gemini)
 - `OPENAI_API_KEY` (OpenAI)
 - `ANTHROPIC_API_KEY` (Anthropic)
+- `OPENAI_COMPAT_API_KEY` (custom OpenAI-compatible endpoint; your `OPENAI_API_KEY` is not used for it)
 
 Option C — Directly inside the Chrome extension **Settings** tab (saved encrypted on your local bridge server).
 
@@ -43,6 +44,8 @@ cloakagent serve --port 8765
 ```
 
 This binds strictly to `127.0.0.1:8765` and prints a **pairing token** (stored at `~/.cloakagent/bridge_token`). Random websites cannot call the bridge because it checks both `Origin` (`chrome-extension://` / localhost only) and the `X-CloakAgent-Token` header.
+
+The policy comes from `--policy`, else `./policy.yaml`, else `~/.cloakagent/policy.yaml`. If that file is broken, or the one you named does not exist, the bridge says so and does not start.
 
 ## 4. Load the extension in Chrome
 
@@ -56,6 +59,9 @@ This binds strictly to `127.0.0.1:8765` and prints a **pairing token** (stored a
 ## 5. What you can do in the Side Panel
 
 - **Agent tab**: Enter a task for your active Chrome tab, toggle the **on-page privacy overlay**, watch the 8-stage pipeline strip light up (`Observe → Detect → Cloak → Minimize → Boundary → LLM → Policy → Execute`), and approve/deny sensitive or credential actions inline (`Allow Once`, `Session`, `24h`, `Deny`).
+  - A task stays on the tab it started on. You can use other tabs meanwhile; they are never read or typed into. The task stops if you close its tab, and it does not follow links that open in a new tab.
+  - A `Session` approval ends with the task. A `24h` approval lasts until it expires or you revoke it.
+  - **Voice is optional and not local.** Chrome's speech recognition may send your microphone audio to Google. Never say a password aloud; the buttons do everything voice does. To approve by voice, say just the choice ("allow once", "session", "24 hours"). Anything with "no", "not" or "don't" denies.
 - **Privacy tab**: Inspect any page (even with zero LLM calls via **Inspect**) to view:
   - Boundary status (`ENFORCED ✓` / `BLOCKED`)
   - Detected counts, cloaked count, token reduction %, elements kept vs dropped

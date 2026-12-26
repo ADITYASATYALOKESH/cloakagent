@@ -182,7 +182,7 @@ class BridgeService:
         self.config_store = ProviderConfigStore(self.home)
         self.secret_store = SecretStore(self.home)
         self.grant_store = GrantStore(self.home)
-        self.policy = self._load_policy()
+        self.policy = self._load_policy(required=policy_path is not None)
         self.adapter_override = adapter_override
         self._audit: AuditLog | None = None
         self._session: _ActiveSession | None = None
@@ -194,13 +194,19 @@ class BridgeService:
             return cwd_policy
         return home / "policy.yaml"
 
-    def _load_policy(self) -> Policy:
-        if self.policy_path.is_file():
-            try:
-                return Policy.load(self.policy_path)
-            except Exception:
-                return Policy()
-        return Policy()
+    def _load_policy(self, *, required: bool) -> Policy:
+        """Load the policy, refusing to start on one that cannot be used.
+
+        Falling back to defaults would drop the user's blocklist without a
+        word, and the next edit in the panel would then overwrite their file.
+        Only a missing default file means "no policy yet".
+        """
+        if not required and not self.policy_path.exists():
+            return Policy()
+        try:
+            return Policy.load(self.policy_path)
+        except Exception as exc:
+            raise ValueError(f"Could not load the policy {self.policy_path}: {exc}") from exc
 
     def _save_policy(self, policy: Policy) -> None:
         self.policy_path.parent.mkdir(parents=True, exist_ok=True)
@@ -232,6 +238,7 @@ class BridgeService:
     # -- health & providers ------------------------------------------------ #
 
     def health(self) -> dict[str, Any]:
+        """Liveness only. Served without a token, so it names no sites or paths."""
         with self._lock:
             desc = self.config_store.describe_providers()
             active = desc["active_backend"]
@@ -243,8 +250,6 @@ class BridgeService:
                 "active_model": (prov or {}).get("selected_model", ""),
                 "provider_configured": bool((prov or {}).get("configured")),
                 "session_active": self._session is not None,
-                "allowed_origins": sorted(self.policy.allowed_origins),
-                "policy_path": str(self.policy_path),
             }
 
     def list_providers(self) -> dict[str, Any]:
@@ -871,11 +876,12 @@ class BridgeService:
                 raise ValueError("Pending approval id mismatch.")
 
             decision_str = str(body.get("decision") or "deny").strip().lower()
-            origin = _host_of(str(body.get("url") or "")) or pending.origin
+            origin = _host_of(str(body.get("url") or ""))
             session.pending = None
             audit = self._ensure_audit()
 
             # Ensure the tab didn't navigate away while the prompt was open!
+            # An unknown address counts as a different site.
             if origin != pending.origin and decision_str != "deny":
                 audit.record(
                     Stage.APPROVAL,
@@ -895,8 +901,12 @@ class BridgeService:
                 return {
                     "status": "denied",
                     "step": pending.step,
-                    "reason": "Tab origin changed before approval; action cancelled for safety.",
+                    "reason": (
+                        "The tab could not be confirmed to still be on "
+                        f"{pending.origin}; action cancelled for safety."
+                    ),
                 }
+            origin = pending.origin
 
             granted = decision_str in {"once", "allow", "session", "day"}
             audit.record(
@@ -1037,6 +1047,7 @@ class BridgeService:
         except Exception:
             report_path = ""
         session.vault.clear()
+        self.grant_store.end_session()
         self._session = None
         return report_path
 
@@ -1064,6 +1075,8 @@ class BridgeService:
             "ref": proposal.ref,
             "value": value,
             "url": proposal.url,
+            # The extension acts only while the tab is still on this site.
+            "origin": origin,
             "resolved_placeholders": resolved_placeholders,
         }
 
@@ -1225,12 +1238,14 @@ def _allowed_origin(origin: str | None) -> bool:
     """Permit Chrome extension pages and localhost tools; block arbitrary websites."""
     if not origin:
         return True
-    lower = origin.lower()
-    return (
-        lower.startswith("chrome-extension://")
-        or lower.startswith("http://127.0.0.1")
-        or lower.startswith("http://localhost")
-    )
+    try:
+        parsed = urlparse(origin)
+        if parsed.scheme == "chrome-extension":
+            return True
+        # Compare the whole host: "localhost.evil.com" starts with "localhost".
+        return parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}
+    except ValueError:
+        return False
 
 
 def _make_handler(service: BridgeService) -> type[BaseHTTPRequestHandler]:

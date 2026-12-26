@@ -87,7 +87,8 @@ PROVIDER_PRESETS: dict[str, ProviderPreset] = {
         label="Custom OpenAI-Compatible",
         base_url="",
         default_model="",
-        env_vars=("OPENAI_COMPAT_API_KEY", "OPENAI_API_KEY"),
+        # Not OPENAI_API_KEY: this preset points at someone else's server.
+        env_vars=("OPENAI_COMPAT_API_KEY",),
         models=(),
         supports_json_schema=False,
         requires_api_key=False,

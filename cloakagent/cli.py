@@ -1050,7 +1050,11 @@ def serve(
             style="red",
         )
         raise typer.Exit(code=2)
-    run_server(host=host, port=port, policy_path=policy_file)
+    try:
+        run_server(host=host, port=port, policy_path=policy_file)
+    except ValueError as exc:
+        _echo(str(exc), style="red")
+        raise typer.Exit(code=2) from None
 
 
 # --------------------------------------------------------------------------- #

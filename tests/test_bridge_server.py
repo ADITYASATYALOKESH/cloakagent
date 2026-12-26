@@ -240,3 +240,193 @@ def test_http_server_enforces_token_and_origin(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
         svc.close()
+
+
+# --------------------------------------------------------------------------- #
+# Security regressions
+# --------------------------------------------------------------------------- #
+
+LOGIN_PAGE: dict[str, Any] = {
+    "url": "https://portal.example.edu/login",
+    "title": "Login",
+    "dom_text": "Sign in",
+    "elements": [
+        {
+            "ref": "e1",
+            "role": "textbox",
+            "name": "Password",
+            "input_type": "password",
+            "credential_field": True,
+        }
+    ],
+}
+
+
+def _type_password() -> ActionProposal:
+    return ActionProposal(
+        action=ActionType.TYPE, ref="e1", value="[PASSWORD_1]", reasoning="Fill password"
+    )
+
+
+def _bridge_with_password(tmp_path: Path, steps: int) -> BridgeService:
+    svc = _make_bridge(tmp_path, mock_actions=[_type_password() for _ in range(steps)])
+    svc.add_vault_secret(
+        {"origin": "portal.example.edu", "name": "password", "value": "SecretValue42!"}
+    )
+    return svc
+
+
+def _approve(svc: BridgeService, step: dict[str, Any], decision: str, url: str) -> dict[str, Any]:
+    return svc.approve_pending(
+        {"pending_id": step["pending_id"], "decision": decision, "url": url}
+    )
+
+
+def _finish_step(svc: BridgeService) -> None:
+    svc.record_exec_result({"action": "type", "ref": "e1", "ok": True, "url": LOGIN_PAGE["url"]})
+
+
+def test_session_approval_ends_with_the_session(tmp_path: Path) -> None:
+    svc = _bridge_with_password(tmp_path, steps=3)
+    svc.start_session({"task": "Sign in"})
+    _approve(svc, svc.step_session(LOGIN_PAGE), "session", LOGIN_PAGE["url"])
+    _finish_step(svc)
+    # Within the same session the approval is remembered, as the button says.
+    assert svc.step_session(LOGIN_PAGE)["status"] == "execute"
+    svc.stop_session()
+
+    svc.start_session({"task": "A different task"})
+    step = svc.step_session(LOGIN_PAGE)
+
+    assert step["status"] == "approval_required"
+    assert "SecretValue42!" not in json.dumps(step)
+    svc.close()
+
+
+def test_24h_approval_outlives_the_session(tmp_path: Path) -> None:
+    svc = _bridge_with_password(tmp_path, steps=3)
+    svc.start_session({"task": "Sign in"})
+    _approve(svc, svc.step_session(LOGIN_PAGE), "day", LOGIN_PAGE["url"])
+    _finish_step(svc)
+    svc.stop_session()
+
+    assert [g["tier"] for g in svc.list_grants()["grants"]] == ["EGRESS"]
+    svc.close()
+
+
+@pytest.mark.parametrize("url", ["", "about:blank", "https://portal.example.edu.evil.test/"])
+def test_approval_is_cancelled_unless_the_tab_is_confirmed(tmp_path: Path, url: str) -> None:
+    svc = _bridge_with_password(tmp_path, steps=1)
+    svc.start_session({"task": "Sign in"})
+    reply = _approve(svc, svc.step_session(LOGIN_PAGE), "once", url)
+
+    assert reply["status"] == "denied"
+    assert "SecretValue42!" not in json.dumps(reply)
+    svc.close()
+
+
+def test_denying_needs_no_tab_address(tmp_path: Path) -> None:
+    svc = _bridge_with_password(tmp_path, steps=1)
+    svc.start_session({"task": "Sign in"})
+    assert _approve(svc, svc.step_session(LOGIN_PAGE), "deny", "")["status"] == "declined"
+    svc.close()
+
+
+def test_released_value_names_the_site_it_is_for(tmp_path: Path) -> None:
+    svc = _bridge_with_password(tmp_path, steps=1)
+    svc.start_session({"task": "Sign in"})
+    reply = _approve(svc, svc.step_session(LOGIN_PAGE), "once", LOGIN_PAGE["url"])
+
+    assert reply["exec_command"]["origin"] == "portal.example.edu"
+    svc.close()
+
+
+BAD_POLICIES = {
+    "bad value": "blocked_origins: [evil.example]\nmax_steps: ten\n",
+    "bad yaml": "blocked_origins: [evil.example\nmax_steps: 5\n",
+    "silent credential use": "blocked_origins: [evil.example]\ntiers: {EGRESS: allow}\n",
+}
+
+
+@pytest.mark.parametrize("text", BAD_POLICIES.values(), ids=BAD_POLICIES)
+def test_broken_policy_file_stops_the_bridge(tmp_path: Path, text: str) -> None:
+    policy = tmp_path / "policy.yaml"
+    policy.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="policy.yaml"):
+        BridgeService(policy_path=policy, home=tmp_path, audit_dir=tmp_path / "runs")
+
+    assert policy.read_text(encoding="utf-8") == text
+
+
+def test_named_policy_file_must_exist(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="typo.yaml"):
+        BridgeService(
+            policy_path=tmp_path / "typo.yaml", home=tmp_path, audit_dir=tmp_path / "runs"
+        )
+
+
+def test_no_policy_file_uses_conservative_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    svc = BridgeService(home=tmp_path / "home", audit_dir=tmp_path / "runs")
+    assert svc.get_policy()["allowed_origins"] == []
+    svc.close()
+
+
+def test_serve_reports_a_broken_policy_without_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from cloakagent.cli import app
+
+    def fail_instead_of_serving(**_: Any) -> None:
+        raise AssertionError("the bridge started")
+
+    monkeypatch.setattr("cloakagent.server.app.create_server", fail_instead_of_serving)
+    monkeypatch.setenv("CLOAKAGENT_HOME", str(tmp_path))
+    result = CliRunner().invoke(app, ["serve", "--policy", str(tmp_path / "typo.yaml")])
+
+    assert result.exit_code == 2
+    assert "typo.yaml" in result.output.replace("\n", "")
+
+
+@pytest.mark.parametrize(
+    ("origin", "status"),
+    [
+        ("http://localhost.evil.com", 403),
+        ("http://127.0.0.1.evil.com", 403),
+        ("http://localhost@evil.com", 403),
+        ("https://chrome-extension.evil.com", 403),
+        ("null", 403),
+        ("http://[", 403),
+        ("http://localhost", 200),
+        ("http://localhost:3000", 200),
+        ("http://127.0.0.1:8765", 200),
+        ("chrome-extension://abcdefghijklmnop", 200),
+    ],
+)
+def test_only_local_and_extension_origins_reach_the_bridge(
+    tmp_path: Path, origin: str, status: int
+) -> None:
+    svc = _make_bridge(tmp_path)
+    server, _ = create_server(port=0, service=svc)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        assert _http_json(base, "GET", "/api/health", origin=origin)[0] == status
+    finally:
+        server.shutdown()
+        server.server_close()
+        svc.close()
+
+
+def test_health_reveals_no_sites_or_paths(tmp_path: Path) -> None:
+    """/api/health needs no token, so any local program can read it."""
+    svc = _make_bridge(tmp_path)
+    reply = json.dumps(svc.health())
+    assert "portal.example.edu" not in reply
+    assert "policy.yaml" not in reply
+    svc.close()

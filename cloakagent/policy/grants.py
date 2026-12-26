@@ -110,6 +110,10 @@ class GrantStore:
             for g in [*self._session, *self._load()]
         )
 
+    def end_session(self) -> None:
+        """Forget every grant that was given for this session only."""
+        self._session = [g for g in self._session if g.expires_at is not None]
+
     def active(self) -> list[Grant]:
         return [g for g in [*self._session, *self._load()] if g.valid()]
 

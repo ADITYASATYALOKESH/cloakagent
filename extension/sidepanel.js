@@ -1,6 +1,8 @@
 // CloakAgent Chrome Side Panel UI controller.
 // Talks to the local Python bridge (127.0.0.1) using the pairing token and
-// drives the active tab through background.js (so URLs come from chrome.tabs).
+// drives one tab through background.js (so URLs come from chrome.tabs).
+
+import { parseApprovalCommand } from "./approval_voice.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -18,6 +20,7 @@ const state = {
   stopRequested: false,
   pendingApproval: null,
   lastPrivacyReport: null,
+  reportTabId: undefined,
   elemFilter: "all",
   overlayEnabled: true,
   voiceAuto: false,
@@ -210,7 +213,7 @@ function appendLog(title, detail = "", kind = "info") {
 
 // -- Privacy Inspector rendering ------------------------------------------- //
 
-function renderPrivacyReport(report) {
+function renderPrivacyReport(report, tabId) {
   if (!report) return;
   state.lastPrivacyReport = report;
 
@@ -257,9 +260,10 @@ function renderPrivacyReport(report) {
   $("payload-view").textContent = report.payload || "(Blocked — nothing transmitted)";
   renderElementsList();
 
-  // Push overlay hints to active tab.
+  // Push overlay hints to the tab the report is about.
+  state.reportTabId = tabId;
   if (state.overlayEnabled && Array.isArray(report.overlay_hints)) {
-    bg({ type: "SET_OVERLAY", enabled: true, hints: report.overlay_hints }).catch(() => {});
+    bg({ type: "SET_OVERLAY", tabId, enabled: true, hints: report.overlay_hints }).catch(() => {});
   }
 }
 
@@ -335,7 +339,7 @@ async function inspectCurrentTab() {
       }),
     });
     const r = res.privacy_report;
-    renderPrivacyReport(r);
+    renderPrivacyReport(r, obsRes.tabId);
     setPipeline("boundary", r.boundary.passed ? null : "boundary");
     appendLog(
       `Inspected ${r.host}: ${r.detections_total} detected, ${r.reduction_pct}% saved`,
@@ -388,6 +392,11 @@ async function runAgent() {
   appendLog(`Starting task: ${task}`, `Backend: ${state.activeBackend}`, "info");
 
   try {
+    // The run stays on this tab, whichever tab the user opens meanwhile.
+    const { tab: runTab } = await bg({ type: "GET_ACTIVE_TAB" });
+    if (!runTab) throw new Error("No active browser tab.");
+    const tabId = runTab.id;
+
     const startRes = await api("/api/session/start", {
       method: "POST",
       body: JSON.stringify({
@@ -409,7 +418,7 @@ async function runAgent() {
     while (!state.stopRequested) {
       await refreshTabHost();
       setPipeline("observe");
-      const obsRes = await bg({ type: "OBSERVE_TAB" });
+      const obsRes = await bg({ type: "OBSERVE_TAB", tabId });
       if (!obsRes.ok) throw new Error(obsRes.error);
 
       setPipeline("llm");
@@ -419,7 +428,7 @@ async function runAgent() {
       });
 
       $("step-counter").textContent = `Step ${stepRes.step || "?"}/${maxSteps}`;
-      if (stepRes.privacy_report) renderPrivacyReport(stepRes.privacy_report);
+      if (stepRes.privacy_report) renderPrivacyReport(stepRes.privacy_report, tabId);
 
       if (stepRes.status === "blocked") {
         setPipeline("boundary", "boundary");
@@ -460,7 +469,7 @@ async function runAgent() {
           "warn"
         );
         const decision = await waitForApproval(stepRes);
-        const tabRes = await bg({ type: "GET_ACTIVE_TAB" });
+        const tabRes = await bg({ type: "GET_TAB", tabId });
         const apprRes = await api("/api/session/approve", {
           method: "POST",
           body: JSON.stringify({
@@ -486,7 +495,7 @@ async function runAgent() {
 
       if (execCommand) {
         setPipeline("execute");
-        const execRes = await bg({ type: "EXECUTE_ACTION", command: execCommand });
+        const execRes = await bg({ type: "EXECUTE_ACTION", tabId, command: execCommand });
         await api("/api/session/exec-result", {
           method: "POST",
           body: JSON.stringify({
@@ -861,27 +870,6 @@ function stopVoice() {
   setVoiceUI(false, "");
 }
 
-function parseApprovalCommand(transcript, rememberable) {
-  const t = transcript.toLowerCase().trim();
-  if (/\b(deny|reject|decline|cancel|no|block|stop)\b/.test(t)) {
-    return { decision: "deny" };
-  }
-  if (/\b(24\s*h|24\s*hours|twenty\s*four\s*hours|for a day|allow day|day)\b/.test(t)) {
-    return rememberable
-      ? { decision: "day" }
-      : { error: "24h grant is not allowed for this action. Say allow once or deny." };
-  }
-  if (/\b(session|this session|remember)\b/.test(t)) {
-    return rememberable
-      ? { decision: "session" }
-      : { error: "Session grant is not allowed for this action. Say allow once or deny." };
-  }
-  if (/\b(allow once|allow|approve|confirm|yes|okay|ok|proceed)\b/.test(t)) {
-    return { decision: "once" };
-  }
-  return null;
-}
-
 function stopApprovalVoice() {
   if (apprRecognition && apprVoiceListening) {
     try {
@@ -1109,6 +1097,7 @@ $("toggle-overlay").addEventListener("change", async (e) => {
   await chrome.storage.local.set({ overlayEnabled: state.overlayEnabled });
   bg({
     type: "SET_OVERLAY",
+    tabId: state.reportTabId,
     enabled: state.overlayEnabled,
     hints: (state.lastPrivacyReport && state.lastPrivacyReport.overlay_hints) || [],
   }).catch(() => {});
