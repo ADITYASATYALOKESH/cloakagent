@@ -309,6 +309,8 @@ class SanitizedContext(BaseModel):
     available_placeholders: list[str] = Field(default_factory=list)
     history: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    # Host-only sanitized tab summary (never full URLs/query strings).
+    open_tabs: list[str] = Field(default_factory=list)
     strategy: MinimizationStrategy = MinimizationStrategy.TASK_RELEVANT
 
     def render(self) -> str:
@@ -322,6 +324,9 @@ class SanitizedContext(BaseModel):
             f"STEP: {self.step}",
             f"PAGE: {self.page_title} (host: {self.url_host})",
         ]
+        if self.open_tabs:
+            lines.append("OPEN TABS:")
+            lines.extend(f"  {t}" for t in self.open_tabs)
         if self.history:
             lines.append("HISTORY:")
             lines.extend(f"  {i + 1}. {h}" for i, h in enumerate(self.history))
@@ -360,6 +365,13 @@ class ActionType(StrEnum):
     UPLOAD = "upload"
     SUBMIT = "submit"
     WAIT = "wait"
+    GO_BACK = "go_back"
+    GO_FORWARD = "go_forward"
+    RELOAD = "reload"
+    NEW_TAB = "new_tab"
+    CLOSE_TAB = "close_tab"
+    SWITCH_TAB = "switch_tab"
+    SEARCH_WEB = "search_web"
     DONE = "done"
     ABORT = "abort"
 

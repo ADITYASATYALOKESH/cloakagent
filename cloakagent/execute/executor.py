@@ -169,6 +169,13 @@ class ActionExecutor:
             ActionType.SUBMIT: self._submit,
             ActionType.UPLOAD: self._upload,
             ActionType.WAIT: self._wait,
+            ActionType.GO_BACK: self._go_back,
+            ActionType.GO_FORWARD: self._go_forward,
+            ActionType.RELOAD: self._reload,
+            ActionType.SEARCH_WEB: self._search_web,
+            ActionType.NEW_TAB: self._tab_unsupported,
+            ActionType.CLOSE_TAB: self._tab_unsupported,
+            ActionType.SWITCH_TAB: self._tab_unsupported,
             ActionType.DONE: self._terminal,
             ActionType.ABORT: self._terminal,
         }.get(proposal.action)
@@ -296,6 +303,33 @@ class ActionExecutor:
                 ms = 500
         self.observer.page.wait_for_timeout(ms)
         return ExecutionOutcome(ok=True, action=proposal.action, detail=f"waited {ms}ms")
+
+    def _go_back(self, proposal: ActionProposal) -> ExecutionOutcome:
+        self.observer.page.go_back(wait_until="domcontentloaded")
+        return ExecutionOutcome(ok=True, action=proposal.action, detail="went back")
+
+    def _go_forward(self, proposal: ActionProposal) -> ExecutionOutcome:
+        self.observer.page.go_forward(wait_until="domcontentloaded")
+        return ExecutionOutcome(ok=True, action=proposal.action, detail="went forward")
+
+    def _reload(self, proposal: ActionProposal) -> ExecutionOutcome:
+        self.observer.page.reload(wait_until="domcontentloaded")
+        return ExecutionOutcome(ok=True, action=proposal.action, detail="reloaded")
+
+    def _search_web(self, proposal: ActionProposal) -> ExecutionOutcome:
+        from urllib.parse import quote_plus
+
+        query = (proposal.value or "").strip()
+        if not query:
+            raise ExecutionError("search_web requires a query in value.")
+        url = f"https://www.google.com/search?q={quote_plus(query)}"
+        self.observer.navigate(url)
+        return ExecutionOutcome(ok=True, action=proposal.action, detail="searched web")
+
+    def _tab_unsupported(self, proposal: ActionProposal) -> ExecutionOutcome:
+        raise ExecutionError(
+            f"{proposal.action} requires the Chrome extension multi-tab bridge."
+        )
 
     def _terminal(self, proposal: ActionProposal) -> ExecutionOutcome:
         return ExecutionOutcome(
